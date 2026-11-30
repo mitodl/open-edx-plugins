@@ -11,7 +11,8 @@ import pytest
 import sentry_sdk
 from ol_openedx_sentry.settings import sentry
 from sentry_sdk.integrations.logging import LoggingIntegration
-from sentry_sdk.transport import Transport
+
+from .helpers import RecordingTransport
 
 
 class TestLoadExceptionClass:
@@ -269,23 +270,10 @@ PG_PRIMARY_MESSAGE = (
 )
 
 
-class FakeTransport(Transport):
-    """Collect outgoing events instead of sending them."""
-
-    def __init__(self):
-        super().__init__()
-        self.events = []
-
-    def capture_envelope(self, envelope):
-        self.events.extend(
-            item.payload.json for item in envelope.items if item.type == "event"
-        )
-
-
 @pytest.fixture
 def sentry_transport():
     """Initialize the real SDK with the event filter, and detach it afterwards."""
-    transport = FakeTransport()
+    transport = RecordingTransport()
     sentry_sdk.init(
         dsn="https://k@o0.ingest.sentry.io/0",
         transport=transport,

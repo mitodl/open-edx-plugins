@@ -16,44 +16,15 @@ from wsgiref.util import setup_testing_defaults
 import pytest
 import sentry_sdk
 from django.core.handlers.wsgi import WSGIHandler
-from django.urls import path
 from ol_openedx_sentry.settings import sentry
 from sentry_sdk.integrations.django import DjangoIntegration
-from sentry_sdk.transport import Transport
 
-LEARNER_EMAIL = "learner@example.invalid"
-LEARNER_USERNAME = "learner-username"
+from . import helpers
+from .helpers import RecordingTransport
+
 CLIENT_IP = "192.0.2.1"
 SESSION_COOKIE = "sessionid=not-a-real-session"
 FILTERED = "[Filtered]"
-
-
-class RecordingTransport(Transport):
-    """Collect every outgoing envelope item, keyed by item type."""
-
-    def __init__(self):
-        super().__init__()
-        self.items = []
-
-    def capture_envelope(self, envelope):
-        self.items.extend(envelope.items)
-
-    def payloads(self, item_type):
-        return [item.payload.json for item in self.items if item.type == item_type]
-
-
-def _failing_view(request):
-    request.user = types.SimpleNamespace(
-        pk=4217,
-        is_authenticated=True,
-        email=LEARNER_EMAIL,
-        username=LEARNER_USERNAME,
-        get_username=lambda: LEARNER_USERNAME,
-    )
-    raise RuntimeError("boom")  # noqa: EM101
-
-
-urlpatterns = [path("fails/", _failing_view)]
 
 
 @pytest.fixture
@@ -91,7 +62,7 @@ def _request_error_event(settings, transport):
     attaches the request headers, environment and client IP, so it would make
     the header assertions below vacuous.  Open edX is served over WSGI.
     """
-    settings.ROOT_URLCONF = __name__
+    settings.ROOT_URLCONF = helpers.__name__
     settings.MIDDLEWARE = []
     settings.ALLOWED_HOSTS = ["*"]
     environ = {
