@@ -220,8 +220,14 @@ jobs:
         TUTOR_ROOT_DIR: ${{ steps.tutor.outputs.tutor_root }}
         COMPOSE_PROJECT: ${{ steps.tutor.outputs.compose_project }}
         SHARD: ${{ matrix.shard }}
+        EDX_SHA: ${{ steps.edx-sha.outputs.sha }}
+        LOCAL_IMAGE: ${{ steps.tutor.outputs.openedx_dev_image }}
+        CACHE_HIT: ${{ steps.pull-image.outputs.cache_hit }}
       run: |
         set -euo pipefail
+        # Shards resolve their inputs independently; log them so a shard that
+        # tested a different edx-platform commit or image is easy to spot.
+        echo "edx-platform $EDX_SHA, image $(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE"), cache_hit=$CACHE_HIT"
         EDX_WORKSPACE="$PWD/.." docker compose \
           -f "$TUTOR_ROOT_DIR/env/local/docker-compose.yml" \
           -f "$TUTOR_ROOT_DIR/env/dev/docker-compose.yml" \

@@ -51,6 +51,11 @@ if [ -n "$SHARD" ] && ! { [[ $SHARD =~ ^(0|[1-9][0-9]*)/[1-9][0-9]*$ ]] && ((${S
 	exit 1
 fi
 
+if [ -n "$SHARD" ] && [ -n "$PLUGIN_NAME" ]; then
+	echo "Error: --shard cannot be combined with --plugin"
+	exit 1
+fi
+
 echo "Running edx integration tests with the following parameters:"
 
 if [ -n "$PLUGIN_NAME" ]; then
