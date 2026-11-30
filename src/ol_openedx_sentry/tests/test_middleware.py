@@ -23,6 +23,10 @@ USER_PK = 4217
 LEARNER_EMAIL = "learner@example.invalid"
 LEARNER_USERNAME = "learner-username"
 HASHING_FILTER = partial(sentry.sentry_event_filter, user_hash_key=HASH_KEY.encode())
+SPAN_HOOK = partial(
+    sentry._scrub_span,  # noqa: SLF001
+    sensitive_keys=sentry._sensitive_keys(send_default_pii=True),  # noqa: SLF001
+)
 
 
 class FakeTransport(Transport):
@@ -237,7 +241,7 @@ class TestIdentityNeverSurvives:
         assert "user" not in event
 
     def test_span_hook_drops_the_user_attributes(self):
-        span = sentry._drop_span_user(  # noqa: SLF001
+        span = SPAN_HOOK(
             {
                 "name": "GET /courses/",
                 "attributes": {
@@ -249,11 +253,35 @@ class TestIdentityNeverSurvives:
                 },
             },
             {},
+            drop_user=True,
         )
         assert span["attributes"] == {"http.request.method": "GET"}
 
+    def test_span_hook_keeps_the_user_without_a_key(self):
+        span = SPAN_HOOK(
+            {"name": "GET /courses/", "attributes": {"user.id": str(USER_PK)}},
+            {},
+            drop_user=False,
+        )
+        assert span["attributes"] == {"user.id": str(USER_PK)}
+
+    @pytest.mark.parametrize("drop_user", [False, True])
+    def test_span_hook_filters_secret_attributes(self, drop_user):
+        span = SPAN_HOOK(
+            {
+                "name": "POST /oauth2/",
+                "attributes": {"token": "abc", "http.request.method": "POST"},
+            },
+            {},
+            drop_user=drop_user,
+        )
+        assert span["attributes"] == {
+            "token": "[Filtered]",
+            "http.request.method": "POST",
+        }
+
     def test_span_hook_tolerates_a_span_without_attributes(self):
-        span = sentry._drop_span_user({"name": "GET /courses/"}, {})  # noqa: SLF001
+        span = SPAN_HOOK({"name": "GET /courses/"}, {}, drop_user=True)
         assert span["attributes"] == {}
 
 
@@ -320,7 +348,7 @@ class TestPluginSettingsUserHash:
         sentry.plugin_settings(app_settings)
         kwargs = init.call_args.kwargs
         assert kwargs["before_send"].keywords["user_hash_key"] == HASH_KEY.encode()
-        assert kwargs["before_send_span"] is sentry._drop_span_user  # noqa: SLF001
+        assert kwargs["before_send_span"].keywords["drop_user"] is True
 
     def test_all_digit_key_loaded_as_int(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")
@@ -346,4 +374,4 @@ class TestPluginSettingsUserHash:
         assert app_settings.MIDDLEWARE == []
         kwargs = init.call_args.kwargs
         assert kwargs["before_send"].keywords["user_hash_key"] is None
-        assert kwargs["before_send_span"] is None
+        assert kwargs["before_send_span"].keywords["drop_user"] is False

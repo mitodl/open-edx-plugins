@@ -231,3 +231,23 @@ class TestSecretsAreScrubbed:
             if c.get("message") == "calling the provider"
         ]
         assert crumb["data"] == {"token": FILTERED, "request": {"password": FILTERED}}
+
+
+@pytest.mark.parametrize("pii", [False, True], ids=["pii-off", "pii-on"])
+def test_span_attribute_secrets_are_filtered(real_init, pii):
+    """sentry-sdk 3 streams spans past before_send; before_send_span filters them."""
+    _plugin_settings(SENTRY_TRACES_SAMPLE_RATE=1.0, SENTRY_SEND_DEFAULT_PII=pii)
+    with sentry_sdk.start_span(name="call the provider") as span:
+        span.set_attribute("token", SECRET)
+        span.set_attribute("course_key", COURSE_KEY)
+    sentry_sdk.flush()
+
+    spans = [
+        span
+        for payload in real_init.payloads("span")
+        for span in payload["items"]
+        if span["name"] == "call the provider"
+    ]
+    (attributes,) = [span["attributes"] for span in spans]
+    assert attributes["token"]["value"] == FILTERED
+    assert attributes["course_key"]["value"] == COURSE_KEY

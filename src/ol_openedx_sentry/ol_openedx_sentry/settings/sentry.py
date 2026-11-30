@@ -324,19 +324,35 @@ def _tag_otel_context(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def _drop_span_user(span: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
-    """``before_send_span`` hook: drop the SDK's ``user.*`` attributes from spans.
+def _scrub_span(
+    span: dict[str, Any],
+    _hint: dict[str, Any],
+    *,
+    sensitive_keys: frozenset[str],
+    drop_user: bool,
+) -> dict[str, Any]:
+    """``before_send_span`` hook: filter secret-like attributes, maybe drop the user.
 
-    The SDK only copies the scope's user onto a span when ``user_info``
-    collection is on, i.e. with ``SENTRY_SEND_DEFAULT_PII`` set.  A span can
-    end after the Django handler has returned, when ``SentryUserHashMiddleware``
-    no longer holds the request, so a span carries no user rather than a
-    hashed one.  ``before_send_span`` cannot drop a span, only rewrite it.
+    ``before_send`` never sees sentry-sdk 3's streamed spans, and 2.x's default
+    scrubber also covered span data, so denylisted attribute names are
+    filtered here with the same rules as ``_scrub_sensitive_keys``.
+
+    With ``drop_user`` (``SENTRY_USER_HASH_KEY`` set) the SDK's ``user.*``
+    attributes are removed.  The SDK only copies the scope's user onto a span
+    when ``user_info`` collection is on, i.e. with ``SENTRY_SEND_DEFAULT_PII``
+    set.  A span can end after the Django handler has returned, when
+    ``SentryUserHashMiddleware`` no longer holds the request, so a span carries
+    no user rather than a hashed one.  ``before_send_span`` cannot drop a span,
+    only rewrite it.
     """
-    attributes = span.get("attributes") or {}
-    span["attributes"] = {
-        key: value for key, value in attributes.items() if not key.startswith("user.")
-    }
+    attributes = _scrub_sensitive_keys(span.get("attributes") or {}, sensitive_keys)
+    if drop_user:
+        attributes = {
+            key: value
+            for key, value in attributes.items()
+            if not key.startswith("user.")
+        }
+    span["attributes"] = attributes
     return span
 
 
@@ -518,6 +534,7 @@ def plugin_settings(app_settings):
     )
     log_event_level = _coerce_log_event_level(env_tokens.get("SENTRY_LOG_EVENT_LEVEL"))
     send_default_pii = bool(env_tokens.get("SENTRY_SEND_DEFAULT_PII", False))
+    sensitive_keys = _sensitive_keys(send_default_pii=send_default_pii)
 
     user_hash_token = env_tokens.get("SENTRY_USER_HASH_KEY")
     # str() because an all-digit key is loaded from YAML as an int.
@@ -569,8 +586,12 @@ def plugin_settings(app_settings):
             ignored_classes=ignored_classes,
             ignored_patterns=ignored_patterns,
             user_hash_key=user_hash_key,
-            sensitive_keys=_sensitive_keys(send_default_pii=send_default_pii),
+            sensitive_keys=sensitive_keys,
         ),
         # before_send does not see spans.
-        before_send_span=_drop_span_user if user_hash_key else None,
+        before_send_span=partial(
+            _scrub_span,
+            sensitive_keys=sensitive_keys,
+            drop_user=bool(user_hash_key),
+        ),
     )

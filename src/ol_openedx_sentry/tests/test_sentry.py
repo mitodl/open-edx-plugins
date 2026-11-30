@@ -464,7 +464,11 @@ class TestPluginSettings:
             send_default_pii=False
         )
         assert kwargs["max_request_body_size"] == "never"
-        assert kwargs["before_send_span"] is None
+        assert kwargs["before_send_span"].keywords["drop_user"] is False
+        assert (
+            kwargs["before_send_span"].keywords["sensitive_keys"]
+            == kwargs["before_send"].keywords["sensitive_keys"]
+        )
         assert kwargs["before_send"] is not None
         integrations = kwargs["integrations"]
         logging_integrations = [
