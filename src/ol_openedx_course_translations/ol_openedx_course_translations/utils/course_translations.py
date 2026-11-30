@@ -625,8 +625,9 @@ class HtmlXmlTranslationHelper:
     - Preserves whitespace/indentation by keeping leading/trailing whitespace untouched
       and translating only the "core" (stripped) text/attribute value.
     - Applies Open edX-specific rules:
-      * Translate `options` and `correct` attribute VALUES ONLY on <optioninput>
-      * Never translate `correct` elsewhere
+      * Translate the `options` attribute VALUE ONLY on <optioninput>, then set
+        `correct` to the translated option at the source answer's position
+      * Never translate `correct` on its own
       * Never adds `display_name` (only translates it if present)
       * Keeps a problem's expected answers (customresponse `expect`, non-regexp
         stringresponse `answer` and `additional_answer`) untranslated wherever its
@@ -714,7 +715,7 @@ class HtmlXmlTranslationHelper:
             # Open edX: do not add display_name; extraction only happens if exists
             return True
 
-        # Open edX rule: options/correct only inside <optioninput>
+        # Open edX rule: options only inside <optioninput>
         if attr_name in TRANSLATABLE_ATTRS_OPTIONINPUT_ONLY:
             return (el.tag or "").lower() == "optioninput"
 
@@ -816,30 +817,83 @@ class HtmlXmlTranslationHelper:
                 sorted(
                     (name, None if self._is_translatable_attr(el, name) else value)
                     for name, value in el.attrib.items()
+                    # A dropdown's correct is checked by _dropdown_answer below
+                    if not (name == "correct" and self._is_dropdown(el))
                 ),
-                self._correct_option_index(el),
+                self._dropdown_answer(el),
             )
             for el in self._iter_elements(root)
         ]
 
     @staticmethod
-    def _correct_option_index(el: etree._Element) -> int | None:
-        """Which dropdown option is graded correct, -1 if none of them is."""
-        if (el.tag or "").lower() != "optioninput":
-            return None
-        # Same parsing as capa's OptionInput.parse_options
-        options = el.get("options", "")
+    def _is_dropdown(el: etree._Element) -> bool:
+        """Whether el is a dropdown that lists its options in an attribute."""
+        return (el.tag or "").lower() == "optioninput" and "options" in el.attrib
+
+    @staticmethod
+    def _parse_options(options: str) -> list[str] | None:
+        """
+        Parse a dropdown's options like capa's OptionInput.parse_options.
+
+        Returns None for options capa would misread (not quoted strings) or that
+        repeat, since those can't be matched up with a translation by position.
+        """
         options = re.sub(r"([a-zA-Z])('|\\')([a-zA-Z])", r"\1&#39;\3", options)
         options = re.sub(r"\\'", r"&#39;", options)
         lexer = shlex.shlex(options[1:-1])
         lexer.quotes = "'"
         lexer.whitespace = ", "
         try:
-            tokens = [token[1:-1].replace("&#39;", "'") for token in lexer]
+            tokens = list(lexer)
         except ValueError:
-            return -1
-        correct = el.get("correct", "")
-        return tokens.index(correct) if correct in tokens else -1
+            return None
+        if not all(len(t) > 1 and t[0] == t[-1] == "'" for t in tokens):
+            return None
+        parsed = [token[1:-1].replace("&#39;", "'") for token in tokens]
+        return parsed if len(set(parsed)) == len(parsed) else None
+
+    def _dropdown_answer(self, el: etree._Element) -> tuple | None:
+        """
+        (index of the correct option, option count) for a dropdown, else None.
+
+        When the options can't be matched up by position (unreadable, repeated,
+        or `correct` isn't one of them), (-1, options, correct) instead, so the
+        dropdown is compared exactly as written.
+        """
+        if not self._is_dropdown(el):
+            return None
+        options = self._parse_options(el.get("options", ""))
+        if not options or el.get("correct") not in options:
+            return (-1, el.get("options"), el.get("correct"))
+        return (options.index(el.get("correct")), len(options))
+
+    def _set_dropdown_options(self, el: etree._Element, translated: str) -> None:
+        """
+        Set a dropdown's translated options and point `correct` at its option.
+
+        `correct` is never translated on its own: the LLM writes a word in a list
+        differently from the same word alone ("avril" vs "Avril"), and capa needs
+        an exact match. If the translated options can't be matched up with the
+        source ones, the dropdown keeps its source options.
+        """
+        # Only called for <optioninput options>, so answer is never None
+        answer = self._dropdown_answer(el) or (-1,)
+        index = answer[0]
+        options = self._parse_options(translated)
+        # shortcut: matched by position, so an LLM that reorders the options
+        # moves the answer; compare meanings if reordering shows up in practice
+        if index >= 0 and options and len(options) == answer[1]:
+            el.set("options", translated)
+            el.set("correct", options[index])
+            return
+        logger.warning(
+            "Keeping the source options of the dropdown at %s: %s. LLM output: %r",
+            el.getroottree().getpath(el),
+            "its options repeat or don't include its correct answer"
+            if index < 0
+            else "the translated options can't be matched up with them",
+            translated[:200],
+        )
 
     def extract_units(  # noqa: C901
         self, raw: str
@@ -953,7 +1007,11 @@ class HtmlXmlTranslationHelper:
                 if ref.attr_name in el.attrib:
                     orig = el.attrib.get(ref.attr_name, "")
                     leading, _, trailing = self._split_preserve_outer_ws(orig)
-                    el.attrib[ref.attr_name] = f"{leading}{translated_core}{trailing}"
+                    value = f"{leading}{translated_core}{trailing}"
+                    if ref.attr_name == "options":
+                        self._set_dropdown_options(el, value)
+                    else:
+                        el.attrib[ref.attr_name] = value
             else:
                 continue
         return root

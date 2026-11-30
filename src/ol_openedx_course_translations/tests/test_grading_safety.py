@@ -165,6 +165,99 @@ def test_the_correct_option_and_grading_code_are_locked(candidate, keeps):
     assert keeps_markup_structure(DROPDOWN, candidate, is_xml=True) is keeps
 
 
+MONTHS = (
+    "<problem><optionresponse>"
+    "<optioninput options=\"('January','April','May')\" correct=\"April\"/>"
+    "</optionresponse></problem>"
+)
+
+
+@pytest.mark.parametrize(
+    ("translated_options", "expected"),
+    [
+        # The LLM's options are used and correct follows them by position
+        (
+            "('janvier','avril','mai')",
+            "options=\"('janvier','avril','mai')\" correct=\"avril\"",
+        ),
+        # An option went missing: the source dropdown is kept
+        (
+            "('janvier','avril')",
+            "options=\"('January','April','May')\" correct=\"April\"",
+        ),
+        # Output capa would misread, or where two options become the same word
+        *(
+            (bad, "options=\"('January','April','May')\" correct=\"April\"")
+            for bad in (
+                "janvier, avril, mai",
+                "('janvier', avril, 'mai')",
+                "('janvier','avril)",
+                "('mai','mai','mai')",
+            )
+        ),
+        # An apostrophe in the answer, escaped the way capa reads it
+        ("('janvier','d\\'avril','mai')", 'correct="d\'avril"'),
+    ],
+)
+def test_correct_follows_the_translated_options(translated_options, expected):
+    units, translated = translate(
+        MONTHS, lambda unit: translated_options if unit.startswith("(") else unit
+    )
+
+    # correct is never sent on its own, so it can't be written differently
+    assert units == ["('January','April','May')"]
+    assert expected in translated
+
+
+FRENCH_MONTHS = MONTHS.replace("'January','April','May'", "'janvier','avril','mai'")
+FRENCH_MONTHS = FRENCH_MONTHS.replace('correct="April"', 'correct="avril"')
+
+
+@pytest.mark.parametrize(
+    ("candidate", "keeps"),
+    [
+        # The validator fixes the answer's wording in both places
+        (FRENCH_MONTHS.replace("avril", "Avril"), True),
+        # ... or drops or repeats an option
+        (FRENCH_MONTHS.replace(",'mai'", ""), False),
+        (FRENCH_MONTHS.replace("'mai'", "'avril'"), False),
+    ],
+)
+def test_validation_keeps_every_option(candidate, keeps):
+    assert keeps_markup_structure(FRENCH_MONTHS, candidate, is_xml=True) is keeps
+
+
+REPEATED = (
+    "<problem><optionresponse>"
+    "<optioninput options=\"('yes','no','yes')\" correct=\"yes\"/>"
+    "</optionresponse></problem>"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (REPEATED, "repeat"),
+        (MONTHS.replace('correct="April"', ""), "repeat"),
+        (MONTHS, "can't be matched"),
+    ],
+)
+def test_a_dropdown_kept_in_the_source_language_is_logged(source, reason, caplog):
+    _, translated = translate(
+        source, lambda unit: "('oui','non','oui')" if unit.startswith("(") else unit
+    )
+
+    assert "oui" not in translated
+    assert reason in caplog.text
+
+
+def test_validation_keeps_a_dropdown_that_cant_be_matched_by_position():
+    # capa grades the source, so a validator can't move its answer either
+    validated = REPEATED.replace('correct="yes"', 'correct="no"')
+
+    assert not keeps_markup_structure(REPEATED, validated, is_xml=True)
+
+
 HTML_PAGE = "<p>Hello there</p><script>var answer = 1;</script>"
 
 

@@ -35,6 +35,15 @@ Fixed
   longer sent for translation. Feedback messages written inside an ``<answer>``
   grader now stay in the source language. Text right after a skipped element
   (such as ``</script>``) is now translated; it was skipped with the element.
+- A dropdown's ``correct`` is no longer translated on its own. It is set to the
+  translated option at the source answer's position, because capa needs an
+  exact match and the LLM wrote the same word differently in the two places
+  ("avril" in the options, "Avril" as the answer), so no choice was graded
+  correct. If the translated options can't be read, their count changed, or two
+  of them came out the same, the dropdown keeps its source options, as does a
+  source dropdown whose own options repeat or don't include ``correct``. The
+  validation pass is held to the same rules. Options are matched by position,
+  so an LLM that reorders them would move the answer.
 - For course XML/HTML files, the optional validation pass is kept only when it
   changes nothing but translatable text. Output that drops an element, changes
   how often an expected answer appears, points a dropdown's ``correct`` at a
