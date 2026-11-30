@@ -482,9 +482,14 @@ class TestPluginSettings:
             }
         )
         sentry.plugin_settings(app_settings)
-        assert init.call_args.kwargs["data_collection"] == {
-            "http_bodies": ["incoming_request"]
+        kwargs = init.call_args.kwargs
+        assert kwargs["data_collection"] == {
+            "http_bodies": ["incoming_request"],
+            "stack_frame_variables": {"mode": "denylist"},
         }
+        sensitive_keys = kwargs["before_send"].keywords["sensitive_keys"]
+        assert "password" in sensitive_keys
+        assert "ip_address" not in sensitive_keys
 
     def test_request_bodies_opt_in(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")

@@ -8,6 +8,7 @@ privacy defaults, because sentry-sdk 3's own ``data_collection`` defaults send
 user identity and cookies.
 """
 
+import json
 import logging
 import types
 from wsgiref.util import setup_testing_defaults
@@ -170,3 +171,54 @@ class TestPrivacyDefaults:
 
     def test_no_remote_addr(self, event):
         assert "REMOTE_ADDR" not in event["request"].get("env", {})
+
+
+# Built at runtime: the SDK sends source lines around each frame, and a literal
+# here would reach the event through those instead of through any field.
+SECRET = "-".join(("hunter2", "not", "a", "real", "value"))  # noqa: FLY002
+
+
+def _fail_holding_a_secret(password):
+    raise RuntimeError(len(password))
+
+
+class TestSecretsAreScrubbed:
+    """Values under secret-like keys never leave, with PII on or off.
+
+    sentry-sdk 2.x ran a default EventScrubber over every event; 3.x removed it
+    and collects frame locals, extras and breadcrumb data unfiltered.
+    """
+
+    @pytest.fixture(params=[False, True], ids=["pii-off", "pii-on"])
+    def event(self, request, real_init):
+        _plugin_settings(SENTRY_SEND_DEFAULT_PII=request.param)
+        with sentry_sdk.isolation_scope() as scope:
+            scope.set_extra("api_key", SECRET)
+            sentry_sdk.add_breadcrumb(
+                message="calling the provider",
+                data={"token": SECRET, "request": {"password": SECRET}},
+            )
+            try:
+                _fail_holding_a_secret(SECRET)
+            except RuntimeError as error:
+                sentry_sdk.capture_exception(error)
+        sentry_sdk.flush()
+        (event,) = real_init.payloads("event")
+        return event
+
+    def test_secret_appears_nowhere(self, event):
+        assert SECRET not in json.dumps(event)
+
+    def test_frame_local_is_filtered(self, event):
+        frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+        (frame,) = [f for f in frames if f["function"] == "_fail_holding_a_secret"]
+        assert frame["vars"]["password"] == FILTERED
+
+    def test_extra_and_breadcrumb_data_are_filtered(self, event):
+        assert event["extra"]["api_key"] == FILTERED
+        (crumb,) = [
+            c
+            for c in event["breadcrumbs"]["values"]
+            if c.get("message") == "calling the provider"
+        ]
+        assert crumb["data"] == {"token": FILTERED, "request": {"password": FILTERED}}

@@ -90,8 +90,10 @@ never initialized.
        plugin translates this into the SDK's ``data_collection`` setting. Off,
        it withholds what ``send_default_pii=False`` withheld in sentry-sdk 2:
        user identity and client IP, cookies, the ``X-Forwarded-For`` and
-       ``X-Real-IP`` headers, Redis command arguments, Celery task arguments
-       and LLM prompts and responses. On, it uses the SDK's defaults.
+       ``X-Real-IP`` headers, Redis command arguments, Celery task arguments,
+       GraphQL documents and variables, and LLM prompts and responses. On, it
+       uses the SDK's defaults. Secret-like keys are filtered either way; see
+       the behavior notes.
    * - ``SENTRY_USER_HASH_KEY``
      - unset
      - Secret key for the hashed user id. When set, the plugin appends
@@ -153,6 +155,16 @@ privacy control that fails open is not one. Relatedly, ignored classes and
 message regexes are resolved and compiled once at init time (not per event), so
 a bad import path or invalid regex is reported once and skipped rather than
 raising inside ``before_send``.
+
+**Values under secret-like keys are filtered.** sentry-sdk 2 ran a default
+``EventScrubber`` that replaced the values of keys such as ``password``,
+``token``, ``api_key``, ``session`` and ``authorization`` with ``[Filtered]``
+in request data, extras, breadcrumb data and stack-frame locals. sentry-sdk 3
+removed it. The plugin restores it in two places: ``data_collection``'s
+``stack_frame_variables`` denylist for frame locals, and ``before_send`` for
+the same keys anywhere in the event, nested values included. With
+``SENTRY_SEND_DEFAULT_PII`` off, ``ip_address``, ``remote_addr``,
+``x_forwarded_for`` and ``x_real_ip`` are filtered too, as in sentry-sdk 2.
 
 **LoggingIntegration is configured explicitly with ``event_level=None``.** By
 default the Sentry SDK promotes ``ERROR``-and-above log records into standalone

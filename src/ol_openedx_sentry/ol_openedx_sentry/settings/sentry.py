@@ -21,7 +21,11 @@ Design notes
 * ``SENTRY_SEND_DEFAULT_PII`` selects the SDK's ``data_collection`` settings.
   Off, it keeps what ``send_default_pii=False`` withheld in sentry-sdk 2.x: no
   user or client IP, no cookies, IP-bearing proxy headers filtered, and no
-  Redis arguments, Celery task arguments or LLM prompts and responses.
+  Redis arguments, Celery task arguments, GraphQL payloads or LLM prompts and
+  responses.
+* Values under secret-like keys (``password``, ``token``, ...) are replaced
+  with ``[Filtered]`` in both PII modes, restoring what sentry-sdk 2.x's
+  default ``EventScrubber`` did before 3.x removed it.
 * Postgres ``DETAIL:`` lines are truncated out of every string in the event
   before send.  They echo the offending row verbatim -- learner name, email,
   external UUID -- and no SDK privacy option covers exception text.
@@ -224,6 +228,83 @@ def _scrub_node(node: Any) -> Any:
     return node
 
 
+# sentry-sdk 2.x ran an EventScrubber on every event by default, replacing the
+# values of these keys in request data, extras, breadcrumb data and frame
+# locals.  sentry-sdk 3 removed it (MIGRATION_GUIDE.md, "The event_scrubber
+# option and the sentry_sdk.scrubber module ... were removed"), so without
+# this a frame local, extra or breadcrumb field named e.g. ``password`` or
+# ``token`` is sent in clear text.  The lists are 2.x's DEFAULT_DENYLIST and,
+# when SENTRY_SEND_DEFAULT_PII is off, DEFAULT_PII_DENYLIST, compared the way
+# 2.x compared them: lowercased, with "-" read as "_", whole key only.
+_SENSITIVE_KEYS = frozenset(
+    key.lower().replace("-", "_")
+    for key in (
+        "password",
+        "passwd",
+        "secret",
+        "api_key",
+        "apikey",
+        "auth",
+        "credentials",
+        "mysql_pwd",
+        "privatekey",
+        "private_key",
+        "token",
+        "session",
+        "csrftoken",
+        "sessionid",
+        "x_csrftoken",
+        "set_cookie",
+        "cookie",
+        "authorization",
+        "proxy-authorization",
+        "x_api_key",
+        "aiohttp_session",
+        "connect.sid",
+        "csrf_token",
+        "csrf",
+        "_csrf",
+        "_csrf_token",
+        "PHPSESSID",
+        "_session",
+        "symfony",
+        "user_session",
+        "_xsrf",
+        "XSRF-TOKEN",
+    )
+)
+_PII_KEYS = frozenset(("x_forwarded_for", "x_real_ip", "ip_address", "remote_addr"))
+_FILTERED = "[Filtered]"
+
+
+def _sensitive_keys(*, send_default_pii: bool) -> frozenset[str]:
+    """Return the keys whose values ``before_send`` replaces with ``[Filtered]``.
+
+    :param send_default_pii: The ``SENTRY_SEND_DEFAULT_PII`` token.
+    :returns: 2.x's default denylist, plus its PII denylist when PII is off.
+    """
+    return _SENSITIVE_KEYS if send_default_pii else _SENSITIVE_KEYS | _PII_KEYS
+
+
+def _scrub_sensitive_keys(node: Any, sensitive_keys: frozenset[str]) -> Any:
+    """Replace the value of every denylisted key in the serialized event.
+
+    2.x scrubbed only the top level of request data, extras, breadcrumb data
+    and frame locals.  This walks the whole event instead, so a denylisted key
+    nested inside a dict-valued local or extra is caught too.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(key, str) and key.lower().replace("-", "_") in sensitive_keys:
+                node[key] = _FILTERED
+            else:
+                _scrub_sensitive_keys(value, sensitive_keys)
+    elif isinstance(node, list):
+        for item in node:
+            _scrub_sensitive_keys(item, sensitive_keys)
+    return node
+
+
 def _tag_otel_context(event: dict[str, Any]) -> dict[str, Any]:
     """Stamp the active OTel ``trace_id``/``span_id`` onto the event as tags.
 
@@ -276,21 +357,22 @@ def _apply_hashed_user_or_none(event: dict[str, Any], user_hash_key: bytes) -> N
         )
 
 
-def sentry_event_filter(
+def sentry_event_filter(  # noqa: PLR0913 - keyword-only options bound by partial
     event: dict[str, Any],
     hint: dict[str, Any],
     *,
     ignored_classes: tuple[type[BaseException], ...] = (),
     ignored_patterns: tuple[re.Pattern[str], ...] = (),
     user_hash_key: bytes | None = None,
+    sensitive_keys: frozenset[str] = _SENSITIVE_KEYS | _PII_KEYS,
 ) -> dict[str, Any] | None:
     """``before_send`` hook: drop ignored events, else tag and pass through.
 
     Drops the event (returns ``None``) when the raised exception is a subclass
     of an ignored type, or when any candidate message matches an ignored regex.
-    Otherwise scrubs Postgres ``DETAIL`` row echoes, replaces the user with a
-    hashed id when ``user_hash_key`` is given, stamps OTel trace context, and
-    returns the event.
+    Otherwise scrubs Postgres ``DETAIL`` row echoes and the values of
+    denylisted keys, replaces the user with a hashed id when ``user_hash_key``
+    is given, stamps OTel trace context, and returns the event.
 
     Fail-open: any unexpected error is logged and the event is returned, so a
     bug here can never silently drop error reporting.  The scrub runs first so
@@ -303,15 +385,18 @@ def sentry_event_filter(
     :param ignored_patterns: Compiled message regexes to drop, built at init.
     :param user_hash_key: HMAC key for the hashed user id, or ``None`` to leave
         the event's user alone.
+    :param sensitive_keys: Keys whose values are replaced with ``[Filtered]``,
+        from ``_sensitive_keys``.  Defaults to the PII-off set.
     :returns: The (possibly tagged) event, or ``None`` to drop it.
     """
     try:
-        # The two privacy controls run before anything else can raise: the
+        # The privacy controls run before anything else can raise: the
         # fail-open handler below returns this same dict, and a privacy control
         # must not fail open.  The user goes first because dropping it cannot
-        # fail, while the scrub walks the whole event.
+        # fail, while the scrubs walk the whole event.
         if user_hash_key:
             _apply_hashed_user_or_none(event, user_hash_key)
+        _scrub_sensitive_keys(event, sensitive_keys)
         _scrub_pg_details(event)
         exception_info = hint.get("exc_info")
         exception_value: object = ""
@@ -371,28 +456,37 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
 
     sentry-sdk 3 replaced ``send_default_pii`` with ``data_collection``, whose
     defaults collect user identity, cookies, Redis arguments, Celery task
-    arguments and LLM inputs and outputs.  With PII off, this withholds each
-    of those, which is what ``send_default_pii=False`` withheld in 2.x.
+    arguments, GraphQL documents and variables, and LLM inputs and outputs.
+    With PII off, this withholds each of those, which is what
+    ``send_default_pii=False`` withheld in 2.x.
 
     Request bodies stay governed by ``max_request_body_size`` alone, as in 2.x.
     Only incoming request bodies are listed: the outgoing body types are
     collected solely by the GraphQL integrations, which 2.x did not do.
 
+    Stack-frame locals are denylisted in both modes.  2.x's default scrubber
+    filtered locals named like ``password`` or ``token`` whether or not PII
+    was on; 3.x collects them unfiltered unless told otherwise.
+
     :param send_default_pii: The ``SENTRY_SEND_DEFAULT_PII`` token.
     :returns: A ``data_collection`` dict for ``sentry_sdk.init``.
     """
-    http_bodies = ["incoming_request"]
+    common = {
+        "http_bodies": ["incoming_request"],
+        "stack_frame_variables": {"mode": "denylist"},
+    }
     if send_default_pii:
-        return {"http_bodies": http_bodies}
+        return common
     return {
+        **common,
         "user_info": False,
         "cookies": {"mode": "off"},
         "http_headers": {
             "request": {"mode": "denylist", "terms": _IP_HEADER_DENY_TERMS}
         },
-        "http_bodies": http_bodies,
         "database_query_data": False,
         "queues": False,
+        "graphql": {"document": False, "variables": False},
         "gen_ai": {"inputs": False, "outputs": False},
         "mcp": {"inputs": False, "outputs": False},
     }
@@ -424,6 +518,7 @@ def plugin_settings(app_settings):
         _compile_patterns(env_tokens.get("SENTRY_IGNORED_EXCEPTION_MESSAGES", []))
     )
     log_event_level = _coerce_log_event_level(env_tokens.get("SENTRY_LOG_EVENT_LEVEL"))
+    send_default_pii = bool(env_tokens.get("SENTRY_SEND_DEFAULT_PII", False))
 
     user_hash_token = env_tokens.get("SENTRY_USER_HASH_KEY")
     # str() because an all-digit key is loaded from YAML as an int.
@@ -442,9 +537,7 @@ def plugin_settings(app_settings):
         # Performance tracing is off by default; operators opt in per deployment.
         traces_sample_rate=env_tokens.get("SENTRY_TRACES_SAMPLE_RATE", 0),
         # PII (user id/username/IP) is opt-in — FERPA-sensitive by default.
-        data_collection=_data_collection(
-            send_default_pii=bool(env_tokens.get("SENTRY_SEND_DEFAULT_PII", False))
-        ),
+        data_collection=_data_collection(send_default_pii=send_default_pii),
         release=env_tokens.get("SENTRY_RELEASE_SPECIFIER"),
         # HTTP request bodies are NOT gated on SENTRY_SEND_DEFAULT_PII -- the SDK
         # sets request.data whenever data_collection lists incoming_request
@@ -477,6 +570,7 @@ def plugin_settings(app_settings):
             ignored_classes=ignored_classes,
             ignored_patterns=ignored_patterns,
             user_hash_key=user_hash_key,
+            sensitive_keys=_sensitive_keys(send_default_pii=send_default_pii),
         ),
         # before_send does not see spans.
         before_send_span=_drop_span_user if user_hash_key else None,

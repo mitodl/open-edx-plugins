@@ -29,8 +29,15 @@ Changed
   which replaced ``send_default_pii`` in sentry-sdk 3. With it off, events
   carry the same data as under sentry-sdk 2: no user or client IP, no
   cookies, ``X-Forwarded-For`` and ``X-Real-IP`` filtered, and no Redis
-  arguments, Celery task arguments or LLM inputs and outputs. sentry-sdk 3's
-  own defaults collect all of those.
+  arguments, Celery task arguments, GraphQL documents and variables, or LLM
+  inputs and outputs. sentry-sdk 3's own defaults collect all of those.
+* Values under secret-like keys (``password``, ``token``, ``api_key``,
+  ``session`` and the rest of sentry-sdk 2's default denylist) are replaced
+  with ``[Filtered]`` again, with PII on or off. sentry-sdk 3 removed the
+  default ``EventScrubber`` that did this, so stack-frame locals now use
+  ``data_collection``'s ``stack_frame_variables`` denylist, and ``before_send``
+  filters those keys anywhere else in the event, including extras, breadcrumb
+  data and request bodies.
 * ``LoggingIntegration`` passes ``level=None`` and ``breadcrumb_level=INFO``.
   sentry-sdk 3 renamed the breadcrumb threshold to ``breadcrumb_level`` and
   made ``level`` the Sentry Logs threshold, so the old ``level=INFO`` would
