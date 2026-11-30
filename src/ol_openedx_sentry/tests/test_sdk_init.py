@@ -178,8 +178,11 @@ class TestPrivacyDefaults:
 SECRET = "-".join(("hunter2", "not", "a", "real", "value"))  # noqa: FLY002
 
 
-def _fail_holding_a_secret(password):
-    raise RuntimeError(len(password))
+COURSE_KEY = "course-v1:MITx+6.00x+2026_Fall"
+
+
+def _fail_holding_a_secret(password, course_key):
+    raise RuntimeError(len(password) + len(course_key))
 
 
 class TestSecretsAreScrubbed:
@@ -199,7 +202,7 @@ class TestSecretsAreScrubbed:
                 data={"token": SECRET, "request": {"password": SECRET}},
             )
             try:
-                _fail_holding_a_secret(SECRET)
+                _fail_holding_a_secret(SECRET, COURSE_KEY)
             except RuntimeError as error:
                 sentry_sdk.capture_exception(error)
         sentry_sdk.flush()
@@ -213,6 +216,12 @@ class TestSecretsAreScrubbed:
         frames = event["exception"]["values"][0]["stacktrace"]["frames"]
         (frame,) = [f for f in frames if f["function"] == "_fail_holding_a_secret"]
         assert frame["vars"]["password"] == FILTERED
+
+    def test_frame_local_containing_key_is_kept(self, event):
+        """2.x matched whole names; 3.x's own denylist would hide this."""
+        frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+        (frame,) = [f for f in frames if f["function"] == "_fail_holding_a_secret"]
+        assert COURSE_KEY in frame["vars"]["course_key"]
 
     def test_extra_and_breadcrumb_data_are_filtered(self, event):
         assert event["extra"]["api_key"] == FILTERED

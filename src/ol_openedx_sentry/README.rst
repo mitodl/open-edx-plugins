@@ -160,9 +160,11 @@ raising inside ``before_send``.
 ``EventScrubber`` that replaced the values of keys such as ``password``,
 ``token``, ``api_key``, ``session`` and ``authorization`` with ``[Filtered]``
 in request data, extras, breadcrumb data and stack-frame locals. sentry-sdk 3
-removed it. The plugin restores it in two places: ``data_collection``'s
-``stack_frame_variables`` denylist for frame locals, and ``before_send`` for
-the same keys anywhere in the event, nested values included. With
+removed it. The plugin restores it in ``before_send``, for the same keys
+anywhere in the event, nested values included. Names are matched whole, as in
+sentry-sdk 2. The plugin does not use ``data_collection``'s
+``stack_frame_variables`` denylist because it matches any part of a name and
+includes ``key``, which would hide ``course_key`` and ``usage_key``. With
 ``SENTRY_SEND_DEFAULT_PII`` off, ``ip_address``, ``remote_addr``,
 ``x_forwarded_for`` and ``x_real_ip`` are filtered too, as in sentry-sdk 2.
 

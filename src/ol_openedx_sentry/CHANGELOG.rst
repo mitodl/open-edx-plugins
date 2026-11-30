@@ -34,10 +34,10 @@ Changed
 * Values under secret-like keys (``password``, ``token``, ``api_key``,
   ``session`` and the rest of sentry-sdk 2's default denylist) are replaced
   with ``[Filtered]`` again, with PII on or off. sentry-sdk 3 removed the
-  default ``EventScrubber`` that did this, so stack-frame locals now use
-  ``data_collection``'s ``stack_frame_variables`` denylist, and ``before_send``
-  filters those keys anywhere else in the event, including extras, breadcrumb
-  data and request bodies.
+  default ``EventScrubber`` that did this, so ``before_send`` now filters
+  those keys anywhere in the event, including stack-frame locals, extras,
+  breadcrumb data and request bodies. Names are matched whole, as in
+  sentry-sdk 2, so locals such as ``course_key`` stay visible.
 * ``LoggingIntegration`` passes ``level=None`` and ``breadcrumb_level=INFO``.
   sentry-sdk 3 renamed the breadcrumb threshold to ``breadcrumb_level`` and
   made ``level`` the Sentry Logs threshold, so the old ``level=INFO`` would

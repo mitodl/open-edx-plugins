@@ -464,17 +464,16 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
     Only incoming request bodies are listed: the outgoing body types are
     collected solely by the GraphQL integrations, which 2.x did not do.
 
-    Stack-frame locals are denylisted in both modes.  2.x's default scrubber
-    filtered locals named like ``password`` or ``token`` whether or not PII
-    was on; 3.x collects them unfiltered unless told otherwise.
+    Stack-frame locals are left to ``before_send`` rather than this option's
+    ``stack_frame_variables`` denylist.  That denylist matches any part of a
+    name and includes ``key`` and ``sid``, so it would hide Open edX's
+    ``course_key`` and ``usage_key`` in every event; ``_scrub_sensitive_keys``
+    applies 2.x's whole-name rules to frame locals instead.
 
     :param send_default_pii: The ``SENTRY_SEND_DEFAULT_PII`` token.
     :returns: A ``data_collection`` dict for ``sentry_sdk.init``.
     """
-    common = {
-        "http_bodies": ["incoming_request"],
-        "stack_frame_variables": {"mode": "denylist"},
-    }
+    common = {"http_bodies": ["incoming_request"]}
     if send_default_pii:
         return common
     return {
