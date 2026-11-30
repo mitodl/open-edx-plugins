@@ -152,7 +152,7 @@ cd /openedx/open-edx-plugins
 - Runs pytest with coverage, picking settings in this order: `--ds=settings.test` if the plugin dir has a top-level `settings/test.py` (no plugin currently does), then `--ds=<pkg>.settings.test` when that file defines `INSTALLED_APPS` (ol_openedx_logging, ol_openedx_sentry), otherwise `--ds=lms.envs.test`
 - Some plugins (ol_openedx_chat, ol_openedx_chat_xblock, ol_openedx_course_sync, ol_openedx_canvas_integration) run a second time with CMS settings
 - CMS-only plugins run with `--ds=cms.envs.test` only: ol_openedx_uai_content_customization, plus ol_openedx_git_auto_export and ol_openedx_course_export (with `--nomigrations`)
-- Isolated plugins (`isolated_plugins`, currently openedx-companion-auth) are uninstalled after testing to avoid interference
+- Isolated plugins (`isolated_plugins`, currently openedx-companion-auth and ol-openedx-otel-monitoring) are uninstalled after testing to avoid interference
 
 ## CI/CD Workflows
 

@@ -22,7 +22,11 @@ while [[ $# -gt 0 ]]; do
 		shift
 		;;
 	--shard)
-		SHARD="$2"
+		SHARD="${2:-}"
+		if [ -z "$SHARD" ]; then
+			echo "Error: --shard requires a value of the form <index>/<count>"
+			exit 1
+		fi
 		shift
 		shift
 		;;
