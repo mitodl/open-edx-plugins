@@ -36,27 +36,15 @@ class Benchmark:
     units: frozenset[str]
 
 
-def units_and_elements(markup: str) -> tuple[list[str], int]:
-    """Extract translatable units and count elements, for the arm checks."""
+def translatable_units(markup: str) -> list[str]:
+    """Extract the translatable units, for the arm checks."""
     helper = HtmlXmlTranslationHelper(is_xml=False)
-    try:
-        root = helper.parse(markup)
-    except AttributeError:
-        # edx-platform's defuse_xml_libs() replaces lxml.etree wholesale, and
-        # its fromstring calls .getroottree() on the parse result — so inside
-        # the platform an element-free document raises here where bare lxml
-        # returns None. Both mean the same thing and neither is this run's
-        # fault, so both are "nothing to translate".
-        return [], 0
-    if root is None:
-        # No element node at all: a lone comment, DOCTYPE, PI or CDATA
-        # section. Reported rather than left to raise deeper in.
-        return [], 0
-    root, units, _ = helper.extract_units(markup)
-    # Comments and processing instructions have non-string tags; counting them
-    # would make a validator that touches a comment look like one that
-    # restructured the document.
-    return units, sum(1 for node in root.iter() if isinstance(node.tag, str))
+    # No element at all (a lone comment, DOCTYPE, PI or CDATA section) is
+    # "nothing to translate", reported rather than left to raise deeper in
+    if helper.parse_or_none(markup) is None:
+        return []
+    _, units, _ = helper.extract_units(markup)
+    return units
 
 
 def read_benchmark(block_id: str) -> Benchmark:
@@ -112,7 +100,7 @@ def read_benchmark(block_id: str) -> Benchmark:
     # No parse guard: lxml's HTML parser recovers from anything, including
     # unclosed tags and stray angle brackets. Emptiness is the only input it
     # cannot handle, and that is caught above.
-    units, _ = units_and_elements(content)
+    units = translatable_units(content)
     if not units:
         # Otherwise this reaches the arms and is blamed on every translator in
         # turn, after the run has paid for a translation each.
@@ -136,7 +124,7 @@ def count_unchanged_units(markup: str, benchmark: Benchmark) -> int:
     parser cannot find an element in yields no units, and so counts zero
     rather than being unmeasurable.
     """
-    units, _ = units_and_elements(markup)
+    units = translatable_units(markup)
     # Currently a no-op on both sides: extract_units returns text whose outer
     # whitespace _split_preserve_outer_ws has already removed. Kept as the
     # only thing decoupling this comparison from that, not because any input

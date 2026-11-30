@@ -25,7 +25,7 @@ from ol_openedx_course_translations.utils.benchmark import (
     Benchmark,
     BenchmarkError,
     read_benchmark,
-    units_and_elements,
+    translatable_units,
 )
 from ol_openedx_course_translations.utils.constants import (
     ENGLISH_LANGUAGE_CODE,
@@ -576,7 +576,7 @@ def benchmark_translate_task(_self, candidate_id, translator, target_language, r
         if not translated:
             msg = "provider returned nothing"
             raise RuntimeError(msg)  # noqa: TRY301
-        translated_units, _ = units_and_elements(translated)
+        translated_units = translatable_units(translated)
         if not translated_units:
             msg = f"provider returned no translatable units ({len(translated)} chars)"
             raise RuntimeError(msg)  # noqa: TRY301

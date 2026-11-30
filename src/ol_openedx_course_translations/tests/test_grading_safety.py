@@ -121,6 +121,18 @@ def test_which_answers_are_protected(response, text, protected):
     assert protected in units
 
 
+def test_an_expect_is_not_split_on_or():
+    # capa only splits stringresponse answers; expect is one literal answer
+    raw = (
+        '<problem><customresponse expect="rock_or_roll"><p>Type rock_or_roll</p>'
+        "</customresponse></problem>"
+    )
+
+    units, _ = translate(raw, str)
+
+    assert units == ["Type ⟦0⟧"]
+
+
 @pytest.mark.parametrize(
     ("candidate", "keeps"),
     [
@@ -298,6 +310,10 @@ LABELLED = (
     '<problem><customresponse expect="yes"><textline label="Type yes"/>'
     "Then submit.</customresponse></problem>"
 )
+COMMENTED = (
+    '<problem><stringresponse answer="yes"><p>Type <!-- c --> yes now</p>'
+    "<textline/></stringresponse></problem>"
+)
 MATH = (
     '<problem><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>'
     "</problem>"
@@ -314,6 +330,11 @@ MATH = (
         ),
         # lxml writes default-namespaced elements as *[n] in their path
         (MATH, MATH.replace("<mi>x</mi>", "<mo>x</mo>")),
+        # Text after a comment is never translated, so it can't change either
+        (
+            COMMENTED,
+            COMMENTED.replace("yes now", "oui now"),
+        ),
     ],
 )
 def test_validation_rejects_a_change_the_path_or_text_hides(source, candidate):
@@ -357,24 +378,36 @@ def test_keeps_html_structure(candidate, keeps):
 
 
 @pytest.mark.parametrize(
-    ("validated", "saved"),
+    ("name", "source", "validated", "saved"),
     [
         # Text-only fix: kept
-        (CUSTOM_PROBLEM.replace("Type the word", "Tapez le mot"), True),
+        (
+            "problem.xml",
+            CUSTOM_PROBLEM,
+            CUSTOM_PROBLEM.replace("Type the word", "Tapez le mot"),
+            True,
+        ),
         # Grading code commented out: discarded
-        (CUSTOM_PROBLEM.replace("<answer", "<!--").replace("</answer>", "-->"), False),
+        (
+            "problem.xml",
+            CUSTOM_PROBLEM,
+            CUSTOM_PROBLEM.replace("<answer", "<!--").replace("</answer>", "-->"),
+            False,
+        ),
+        # An HTML page, which must be compared as HTML
+        ("intro.html", "<p>Hello</p><p>Bye</p>", "<p>Bonjour</p><p>Salut</p>", True),
     ],
 )
-def test_only_a_text_only_validation_is_saved(tmp_path, validated, saved):
-    problem = tmp_path / "problem.xml"
-    problem.write_text(CUSTOM_PROBLEM, encoding="utf-8")
+def test_only_a_text_only_validation_is_saved(tmp_path, name, source, validated, saved):
+    path = tmp_path / name
+    path.write_text(source, encoding="utf-8")
     provider = mock.Mock()
     provider.translate_text.side_effect = lambda text, *_args, **_kwargs: text
     provider.validate_translation.return_value = validated
 
     with mock.patch.object(tasks, "get_translation_provider", return_value=provider):
         result = tasks.translate_file_task.run(
-            str(problem),
+            str(path),
             "en",
             "fr",
             "openai",
@@ -386,8 +419,7 @@ def test_only_a_text_only_validation_is_saved(tmp_path, validated, saved):
         )
 
     assert result["status"] == "success"
-    expected = validated if saved else CUSTOM_PROBLEM
-    assert problem.read_text(encoding="utf-8") == expected
+    assert path.read_text(encoding="utf-8") == (validated if saved else source)
 
 
 def test_batched_units_are_told_to_keep_placeholders():
@@ -398,3 +430,10 @@ def test_batched_units_are_told_to_keep_placeholders():
         provider._batch_translate_units(["Type ⟦0⟧"], "fr", None)  # noqa: SLF001
 
     assert ANSWER_PLACEHOLDER.format(0) in call.call_args.args[0]
+
+
+def test_a_unit_sent_on_its_own_is_told_to_keep_placeholders():
+    # Units too long for a batch use the single-text prompt instead
+    prompt = OpenAIProvider("key", "gpt-5.2")._get_text_system_prompt("fr")  # noqa: SLF001
+
+    assert ANSWER_PLACEHOLDER.format(0) in prompt

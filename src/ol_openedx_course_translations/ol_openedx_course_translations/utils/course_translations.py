@@ -686,6 +686,16 @@ class HtmlXmlTranslationHelper:
         )
         return etree.fromstring(raw.encode("utf-8"), parser=parser)
 
+    def parse_or_none(self, raw: str) -> etree._Element | None:
+        """Parse markup, or None when it has no element at all."""
+        try:
+            return self.parse(raw)
+        except AttributeError:
+            # edx-platform's defuse_xml_libs() replaces lxml.etree, and its
+            # fromstring raises here on an element-free document (a lone
+            # comment, DOCTYPE or PI) where bare lxml returns None
+            return None
+
     @staticmethod
     def _split_preserve_outer_ws(value: str) -> tuple[str, str, str]:
         """
@@ -756,7 +766,12 @@ class HtmlXmlTranslationHelper:
         stripped = (
             answer.strip()
             for raw in root.xpath(self._EXPECTED_ANSWERS_XPATH)
-            for answer in raw.split(self._ANSWER_SEPARATOR)
+            # capa splits only stringresponse answers on _or_, not expect
+            for answer in (
+                [raw]
+                if raw.getparent().tag == "customresponse"
+                else raw.split(self._ANSWER_SEPARATOR)
+            )
         )
         answers = {
             answer
@@ -786,16 +801,12 @@ class HtmlXmlTranslationHelper:
         element sits, its attribute names, the values of attributes that aren't
         translated, the content of elements whose text isn't translated, which
         dropdown option is the correct one, and the exact expected answers each
-        element's text quotes. When an answer is also a common word in the target
-        language ("no" in Spanish), a validator fix that drops one use of it is
-        rejected too; the first translation is kept.
+        element's text quotes, plus any text after a comment. When an answer is
+        also a common word in the target language ("no" in Spanish), a validator
+        fix that drops one use of it is rejected too; the first translation is
+        kept. Only meant to be compared with ==.
         """
-        try:
-            root = self.parse(raw)
-        except AttributeError:
-            # Inside the platform, defuse_xml_libs() makes an element-free HTML
-            # document raise here where bare lxml returns None
-            root = None
+        root = self.parse_or_none(raw)
         if root is None:
             return []
         answer_pattern = self._expected_answer_pattern(root)
@@ -833,9 +844,18 @@ class HtmlXmlTranslationHelper:
                     # A dropdown's correct is checked by _dropdown_answer below
                     if not (name == "correct" and self._is_dropdown(el))
                 ),
-                self._is_dropdown(el) and self._dropdown_answer(el),
+                self._is_dropdown(el)
+                and (
+                    self._dropdown_answer(el) or (el.get("options"), el.get("correct"))
+                ),
             )
             for el in self._iter_elements(root)
+        ] + [
+            # Text after a comment or processing instruction is never translated,
+            # so it must come back exactly as it was
+            (tree.getpath(node), node.tail)
+            for node in root.iter()
+            if not isinstance(node.tag, str) and node.tail
         ]
 
     @staticmethod
@@ -865,17 +885,15 @@ class HtmlXmlTranslationHelper:
         parsed = [token[1:-1].replace("&#39;", "'") for token in tokens]
         return parsed if len(set(parsed)) == len(parsed) else None
 
-    def _dropdown_answer(self, el: etree._Element) -> tuple:
+    def _dropdown_answer(self, el: etree._Element) -> tuple[int, int] | None:
         """
-        (index of the correct option, option count) for a dropdown.
-
-        When the options can't be matched up by position (unreadable, repeated,
-        or `correct` isn't one of them), (-1, options, correct) instead, so the
-        dropdown is compared exactly as written.
+        (index of the correct option, option count) for a dropdown, or None when
+        its options can't be matched up by position (unreadable, repeated, or
+        `correct` isn't one of them).
         """
         options = self._parse_options(el.get("options", ""))
         if not options or el.get("correct") not in options:
-            return (-1, el.get("options"), el.get("correct"))
+            return None
         return (options.index(el.get("correct")), len(options))
 
     def _set_dropdown_options(self, el: etree._Element, translated: str) -> None:
@@ -887,13 +905,13 @@ class HtmlXmlTranslationHelper:
         an exact match. If the translated options can't be matched up with the
         source ones, the dropdown keeps its source options.
         """
-        index, count, *_ = self._dropdown_answer(el)
+        answer = self._dropdown_answer(el)
         options = self._parse_options(translated)
         # shortcut: matched by position, so an LLM that reorders the options
         # moves the answer; compare meanings if reordering shows up in practice
-        if index >= 0 and options and len(options) == count:
+        if answer and options and len(options) == answer[1]:
             el.set("options", translated)
-            el.set("correct", options[index])
+            el.set("correct", options[answer[0]])
             return
         logger.warning(
             "Keeping the source options of the dropdown at %s: they or their "

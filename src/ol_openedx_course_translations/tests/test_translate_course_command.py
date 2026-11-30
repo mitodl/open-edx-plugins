@@ -69,6 +69,17 @@ def test_yes_skips_the_prompt_and_logs_the_imported_course(steps):
 
 
 @pytest.mark.django_db
+def test_without_yes_a_declined_prompt_changes_nothing(steps):
+    steps["confirm"].return_value = False
+
+    run()
+
+    steps["confirm"].assert_called_once()
+    steps["_import_translated_course"].assert_not_called()
+    assert not CourseTranslationLog.objects.exists()
+
+
+@pytest.mark.django_db
 def test_a_failed_import_leaves_no_log_row(steps):
     steps["_import_translated_course"].side_effect = RuntimeError("import failed")
 
