@@ -292,7 +292,9 @@ def sentry_transport():
         before_send=sentry.sentry_event_filter,
         default_integrations=False,
         integrations=[
-            LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)
+            LoggingIntegration(
+                level=None, breadcrumb_level=logging.INFO, event_level=logging.ERROR
+            )
         ],
     )
     yield transport
@@ -458,8 +460,11 @@ class TestPluginSettings:
         sentry.plugin_settings(app_settings)
         init.assert_called_once()
         kwargs = init.call_args.kwargs
-        assert kwargs["send_default_pii"] is False
+        assert kwargs["data_collection"] == sentry._data_collection(
+            send_default_pii=False
+        )
         assert kwargs["max_request_body_size"] == "never"
+        assert kwargs["before_send_span"] is None
         assert kwargs["before_send"] is not None
         integrations = kwargs["integrations"]
         logging_integrations = [
@@ -477,7 +482,9 @@ class TestPluginSettings:
             }
         )
         sentry.plugin_settings(app_settings)
-        assert init.call_args.kwargs["send_default_pii"] is True
+        assert init.call_args.kwargs["data_collection"] == {
+            "http_bodies": ["incoming_request"]
+        }
 
     def test_request_bodies_opt_in(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")

@@ -14,10 +14,14 @@ Design notes
 * Ignored exception classes and message regexes are resolved/compiled once at
   init time (not per event), so a bad import path or invalid regex is reported
   once and skipped rather than raising inside ``before_send``.
-* The default ``LoggingIntegration`` is configured explicitly with
-  ``event_level=None`` so that stdlib/structlog log records become breadcrumbs
-  only, never standalone Sentry issues.  Uncaught exceptions are still captured
-  by the Django integration.
+* ``LoggingIntegration`` is configured explicitly with ``event_level=None`` and
+  ``level=None`` so that stdlib/structlog log records become breadcrumbs only,
+  never standalone Sentry issues or Sentry Logs.  Uncaught exceptions are still
+  captured by the Django integration.
+* ``SENTRY_SEND_DEFAULT_PII`` selects the SDK's ``data_collection`` settings.
+  Off, it keeps what ``send_default_pii=False`` withheld in sentry-sdk 2.x: no
+  user or client IP, no cookies, IP-bearing proxy headers filtered, and no
+  Redis arguments, Celery task arguments or LLM prompts and responses.
 * Postgres ``DETAIL:`` lines are truncated out of every string in the event
   before send.  They echo the offending row verbatim -- learner name, email,
   external UUID -- and no SDK privacy option covers exception text.
@@ -28,7 +32,7 @@ Design notes
   ``ol_openedx_logging``.
 * ``SENTRY_USER_HASH_KEY`` installs ``SentryUserHashMiddleware`` and makes
   ``before_send`` set ``user.id`` to an HMAC of the user's primary key.  That
-  restores "users affected" counts while ``send_default_pii`` stays off.
+  restores "users affected" counts while ``SENTRY_SEND_DEFAULT_PII`` stays off.
 """
 
 from __future__ import annotations
@@ -159,7 +163,7 @@ def _event_messages(event: dict[str, Any], exception_value: object) -> list[str]
 # offending row verbatim -- on a users table that is the learner's name, email
 # and external UUID.  psycopg surfaces it as part of str(exc), so it reaches
 # Sentry inside the exception value and the log message, where no SDK privacy
-# setting applies: send_default_pii governs user/cookie/header capture and
+# setting applies: data_collection governs user/cookie/header capture and
 # max_request_body_size governs request bodies, neither of which touches the
 # exception text.  Measured on mitxonline MITXONLINE-6PK, where a SCIM PATCH
 # IntegrityError reproduced a learner email address three times per event across
@@ -239,17 +243,20 @@ def _tag_otel_context(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def _hashed_user_only(
-    event: dict[str, Any], _hint: dict[str, Any], *, user_hash_key: bytes
-) -> dict[str, Any]:
-    """``before_send_transaction`` hook: drop the SDK's user from transactions.
+def _drop_span_user(span: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
+    """``before_send_span`` hook: drop the SDK's ``user.*`` attributes from spans.
 
-    The SDK finishes a request's transaction after the Django handler has
-    returned, when ``SentryUserHashMiddleware`` no longer holds the request,
-    so a request transaction carries no user rather than a hashed one.
+    The SDK only copies the scope's user onto a span when ``user_info``
+    collection is on, i.e. with ``SENTRY_SEND_DEFAULT_PII`` set.  A span can
+    end after the Django handler has returned, when ``SentryUserHashMiddleware``
+    no longer holds the request, so a span carries no user rather than a
+    hashed one.  ``before_send_span`` cannot drop a span, only rewrite it.
     """
-    _apply_hashed_user_or_none(event, user_hash_key)
-    return event
+    attributes = span.get("attributes") or {}
+    span["attributes"] = {
+        key: value for key, value in attributes.items() if not key.startswith("user.")
+    }
+    return span
 
 
 def _apply_hashed_user_or_none(event: dict[str, Any], user_hash_key: bytes) -> None:
@@ -351,6 +358,46 @@ def _coerce_log_event_level(value: Any) -> int | None:
     return None
 
 
+# sentry-sdk 2.x's default sensitive-header list (SENSITIVE_ENV_KEYS) withheld
+# X-Forwarded-For and X-Real-IP without send_default_pii.  3.x's denylist does
+# not match either name, and behind a proxy they carry the client IP, so they
+# are added as extra terms.  Terms match as case-insensitive substrings, so
+# "forwarded" also covers the standard Forwarded header.
+_IP_HEADER_DENY_TERMS = ["forwarded", "x-real-ip"]
+
+
+def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
+    """Build the SDK's ``data_collection`` option from ``SENTRY_SEND_DEFAULT_PII``.
+
+    sentry-sdk 3 replaced ``send_default_pii`` with ``data_collection``, whose
+    defaults collect user identity, cookies, Redis arguments, Celery task
+    arguments and LLM inputs and outputs.  With PII off, this withholds each
+    of those, which is what ``send_default_pii=False`` withheld in 2.x.
+
+    Request bodies stay governed by ``max_request_body_size`` alone, as in 2.x.
+    Only incoming request bodies are listed: the outgoing body types are
+    collected solely by the GraphQL integrations, which 2.x did not do.
+
+    :param send_default_pii: The ``SENTRY_SEND_DEFAULT_PII`` token.
+    :returns: A ``data_collection`` dict for ``sentry_sdk.init``.
+    """
+    http_bodies = ["incoming_request"]
+    if send_default_pii:
+        return {"http_bodies": http_bodies}
+    return {
+        "user_info": False,
+        "cookies": {"mode": "off"},
+        "http_headers": {
+            "request": {"mode": "denylist", "terms": _IP_HEADER_DENY_TERMS}
+        },
+        "http_bodies": http_bodies,
+        "database_query_data": False,
+        "queues": False,
+        "gen_ai": {"inputs": False, "outputs": False},
+        "mcp": {"inputs": False, "outputs": False},
+    }
+
+
 def _load_env_tokens(app_settings) -> dict[str, Any]:
     """Return the ``ENV_TOKENS`` mapping, or an empty dict when absent."""
     return getattr(app_settings, "ENV_TOKENS", {})
@@ -395,12 +442,15 @@ def plugin_settings(app_settings):
         # Performance tracing is off by default; operators opt in per deployment.
         traces_sample_rate=env_tokens.get("SENTRY_TRACES_SAMPLE_RATE", 0),
         # PII (user id/username/IP) is opt-in — FERPA-sensitive by default.
-        send_default_pii=env_tokens.get("SENTRY_SEND_DEFAULT_PII", False),
+        data_collection=_data_collection(
+            send_default_pii=bool(env_tokens.get("SENTRY_SEND_DEFAULT_PII", False))
+        ),
         release=env_tokens.get("SENTRY_RELEASE_SPECIFIER"),
-        # HTTP request bodies are NOT gated on send_default_pii -- the SDK sets
-        # request.data unconditionally (RequestExtractor.extract_into_event) and
-        # max_request_body_size is the only control (request_body_within_bounds).
-        # On Open edX the write endpoints that actually error are xblock handler
+        # HTTP request bodies are NOT gated on SENTRY_SEND_DEFAULT_PII -- the SDK
+        # sets request.data whenever data_collection lists incoming_request
+        # bodies, in RequestExtractor.extract_into_event, and the only size
+        # control is max_request_body_size, in request_body_within_bounds.  On
+        # Open edX the write endpoints that actually error are xblock handler
         # POSTs, i.e. graded problem submissions, and those are routinely under
         # the 1,000 bytes that "small" still admits.  Default to "never" here;
         # operators can widen it per deployment.
@@ -411,9 +461,16 @@ def plugin_settings(app_settings):
         # (event_level=None) so structlog/stdlib logs don't become duplicate,
         # noisy Sentry issues.  Uncaught exceptions are still captured by the
         # Django integration.  Operators can restore log-as-event via
-        # SENTRY_LOG_EVENT_LEVEL.
+        # SENTRY_LOG_EVENT_LEVEL.  level=None because sentry-sdk 3 renamed the
+        # breadcrumb level to breadcrumb_level and made level the Sentry Logs
+        # threshold, which defaults to INFO and has no other off switch; logs
+        # already ship to Loki.
         integrations=[
-            LoggingIntegration(level=logging.INFO, event_level=log_event_level),
+            LoggingIntegration(
+                level=None,
+                breadcrumb_level=logging.INFO,
+                event_level=log_event_level,
+            ),
         ],
         before_send=partial(
             sentry_event_filter,
@@ -421,10 +478,6 @@ def plugin_settings(app_settings):
             ignored_patterns=ignored_patterns,
             user_hash_key=user_hash_key,
         ),
-        # before_send does not see transactions.
-        before_send_transaction=(
-            partial(_hashed_user_only, user_hash_key=user_hash_key)
-            if user_hash_key
-            else None
-        ),
+        # before_send does not see spans.
+        before_send_span=_drop_span_user if user_hash_key else None,
     )

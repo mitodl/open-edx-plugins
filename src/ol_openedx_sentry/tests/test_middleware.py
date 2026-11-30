@@ -45,7 +45,7 @@ def sentry_transport():
     sentry_sdk.init(
         dsn="https://k@o0.ingest.sentry.io/0",
         transport=transport,
-        send_default_pii=False,
+        data_collection=sentry._data_collection(send_default_pii=False),  # noqa: SLF001
         default_integrations=False,
         before_send=HASHING_FILTER,
     )
@@ -124,7 +124,7 @@ class TestSentryUserHashMiddleware:
         assert str(USER_PK) not in json.dumps(event["user"])
 
     def test_identity_set_by_the_sdk_is_replaced(self, settings, sentry_transport):
-        """With send_default_pii on, the SDK fills the user in before we run."""
+        """With SENTRY_SEND_DEFAULT_PII on, the SDK fills the user in first."""
         settings.OL_OPENEDX_SENTRY_USER_HASH_KEY = HASH_KEY
         handler = middleware.SentryUserHashMiddleware(_capture_in_view(_learner()))
         with sentry_sdk.isolation_scope() as scope:
@@ -236,13 +236,25 @@ class TestIdentityNeverSurvives:
         event = HASHING_FILTER({"user": dict(SDK_USER)}, {})
         assert "user" not in event
 
-    def test_transaction_hook_drops_the_user(self):
-        event = sentry._hashed_user_only(  # noqa: SLF001
-            {"type": "transaction", "user": dict(SDK_USER)},
+    def test_span_hook_drops_the_user_attributes(self):
+        span = sentry._drop_span_user(  # noqa: SLF001
+            {
+                "name": "GET /courses/",
+                "attributes": {
+                    "user.id": str(USER_PK),
+                    "user.email": LEARNER_EMAIL,
+                    "user.name": LEARNER_USERNAME,
+                    "user.ip_address": "192.0.2.1",
+                    "http.request.method": "GET",
+                },
+            },
             {},
-            user_hash_key=HASH_KEY.encode(),
         )
-        assert "user" not in event
+        assert span["attributes"] == {"http.request.method": "GET"}
+
+    def test_span_hook_tolerates_a_span_without_attributes(self):
+        span = sentry._drop_span_user({"name": "GET /courses/"}, {})  # noqa: SLF001
+        assert span["attributes"] == {}
 
 
 class TestWithDjangoIntegration:
@@ -256,7 +268,7 @@ class TestWithDjangoIntegration:
         sentry_sdk.init(
             dsn="https://k@o0.ingest.sentry.io/0",
             transport=transport,
-            send_default_pii=True,
+            data_collection=sentry._data_collection(send_default_pii=True),  # noqa: SLF001
             default_integrations=False,
             before_send=HASHING_FILTER,
             integrations=[DjangoIntegration()],
@@ -308,10 +320,7 @@ class TestPluginSettingsUserHash:
         sentry.plugin_settings(app_settings)
         kwargs = init.call_args.kwargs
         assert kwargs["before_send"].keywords["user_hash_key"] == HASH_KEY.encode()
-        assert (
-            kwargs["before_send_transaction"].keywords["user_hash_key"]
-            == HASH_KEY.encode()
-        )
+        assert kwargs["before_send_span"] is sentry._drop_span_user  # noqa: SLF001
 
     def test_all_digit_key_loaded_as_int(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")
@@ -337,4 +346,4 @@ class TestPluginSettingsUserHash:
         assert app_settings.MIDDLEWARE == []
         kwargs = init.call_args.kwargs
         assert kwargs["before_send"].keywords["user_hash_key"] is None
-        assert kwargs["before_send_transaction"] is None
+        assert kwargs["before_send_span"] is None

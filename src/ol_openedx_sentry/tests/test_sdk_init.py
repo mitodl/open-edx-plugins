@@ -1,0 +1,172 @@
+"""Run ``plugin_settings`` against the installed SDK, not a mocked ``init``.
+
+A mocked ``sentry_sdk.init`` accepts any keyword, so it cannot catch an option
+the installed SDK has removed.  sentry-sdk 3.0 removed ``send_default_pii``,
+and every Open edX management command then failed at settings load with
+``TypeError: Unknown option 'send_default_pii'``.  These tests also pin the
+privacy defaults, because sentry-sdk 3's own ``data_collection`` defaults send
+user identity and cookies.
+"""
+
+import logging
+import types
+from wsgiref.util import setup_testing_defaults
+
+import pytest
+import sentry_sdk
+from django.core.handlers.wsgi import WSGIHandler
+from django.urls import path
+from ol_openedx_sentry.settings import sentry
+from sentry_sdk.integrations.django import DjangoIntegration
+from sentry_sdk.transport import Transport
+
+LEARNER_EMAIL = "learner@example.invalid"
+LEARNER_USERNAME = "learner-username"
+CLIENT_IP = "192.0.2.1"
+SESSION_COOKIE = "sessionid=not-a-real-session"
+FILTERED = "[Filtered]"
+
+
+class RecordingTransport(Transport):
+    """Collect every outgoing envelope item, keyed by item type."""
+
+    def __init__(self):
+        super().__init__()
+        self.items = []
+
+    def capture_envelope(self, envelope):
+        self.items.extend(envelope.items)
+
+    def payloads(self, item_type):
+        return [item.payload.json for item in self.items if item.type == item_type]
+
+
+def _failing_view(request):
+    request.user = types.SimpleNamespace(
+        pk=4217,
+        is_authenticated=True,
+        email=LEARNER_EMAIL,
+        username=LEARNER_USERNAME,
+        get_username=lambda: LEARNER_USERNAME,
+    )
+    raise RuntimeError("boom")  # noqa: EM101
+
+
+urlpatterns = [path("fails/", _failing_view)]
+
+
+@pytest.fixture
+def real_init(mocker):
+    """Route ``plugin_settings``'s own init kwargs into the real SDK.
+
+    Only the transport and integration discovery change: auto-enabling
+    integrations would patch whatever happens to be installed into the test
+    process for the rest of the run, so Django is enabled explicitly instead.
+    """
+    transport = RecordingTransport()
+    init = sentry_sdk.init
+
+    def init_with_transport(**kwargs):
+        kwargs["integrations"] = [*kwargs["integrations"], DjangoIntegration()]
+        return init(**kwargs, transport=transport, auto_enabling_integrations=False)
+
+    mocker.patch.object(sentry.sentry_sdk, "init", side_effect=init_with_transport)
+    yield transport
+    sentry_sdk.get_global_scope().set_client(None)
+
+
+def _plugin_settings(**tokens):
+    app_settings = types.SimpleNamespace(
+        ENV_TOKENS={"SENTRY_DSN": "https://k@o0.ingest.sentry.io/0", **tokens},
+        MIDDLEWARE=[],
+    )
+    sentry.plugin_settings(app_settings)
+
+
+def _request_error_event(settings, transport):
+    """Serve a failing request through ``WSGIHandler`` and return its event.
+
+    Django's test ``Client`` bypasses ``WSGIHandler``, which is where the SDK
+    attaches the request headers, environment and client IP, so it would make
+    the header assertions below vacuous.  Open edX is served over WSGI.
+    """
+    settings.ROOT_URLCONF = __name__
+    settings.MIDDLEWARE = []
+    settings.ALLOWED_HOSTS = ["*"]
+    environ = {
+        "PATH_INFO": "/fails/",
+        "REMOTE_ADDR": CLIENT_IP,
+        "HTTP_COOKIE": SESSION_COOKIE,
+        "HTTP_X_FORWARDED_FOR": CLIENT_IP,
+        "HTTP_X_REAL_IP": CLIENT_IP,
+    }
+    setup_testing_defaults(environ)
+    with sentry_sdk.isolation_scope():
+        WSGIHandler()(environ, lambda _status, _headers: None)
+    sentry_sdk.flush()
+    (event,) = transport.payloads("event")
+    return event
+
+
+def _headers(event):
+    return {key.lower(): value for key, value in event["request"]["headers"].items()}
+
+
+class TestPluginSettingsAgainstTheSdk:
+    """``plugin_settings`` produces options the installed SDK accepts."""
+
+    @pytest.mark.usefixtures("real_init")
+    def test_default_tokens_initialize_the_client(self):
+        _plugin_settings()
+        assert sentry_sdk.get_client().is_active()
+
+    @pytest.mark.usefixtures("real_init")
+    def test_every_token_set_initializes_the_client(self):
+        _plugin_settings(
+            SENTRY_ENVIRONMENT="ci",
+            SENTRY_TRACES_SAMPLE_RATE=0.5,
+            SENTRY_SEND_DEFAULT_PII=True,
+            SENTRY_RELEASE_SPECIFIER="edx-platform@test",
+            SENTRY_SEND_HTTP_REQUEST_BODIES="small",
+            SENTRY_USER_HASH_KEY="test-hash-key",  # pragma: allowlist secret
+            SENTRY_LOG_EVENT_LEVEL="ERROR",
+        )
+        assert sentry_sdk.get_client().is_active()
+
+    def test_info_logs_are_breadcrumbs_not_sentry_logs(self, real_init, caplog):
+        # Open edX logs at INFO; the test runner's root logger is at WARNING,
+        # where an INFO record would never reach the integration at all.
+        caplog.set_level(logging.INFO, logger="ol_openedx_sentry.tests")
+        _plugin_settings()
+        logging.getLogger("ol_openedx_sentry.tests").info("an ordinary log line")
+        sentry_sdk.capture_exception(RuntimeError("boom"))
+        sentry_sdk.flush()
+
+        assert real_init.payloads("log") == []
+        (event,) = real_init.payloads("event")
+        messages = [crumb.get("message") for crumb in event["breadcrumbs"]["values"]]
+        assert "an ordinary log line" in messages
+
+
+class TestPrivacyDefaults:
+    """With ``SENTRY_SEND_DEFAULT_PII`` unset, a request error carries no identity."""
+
+    @pytest.fixture
+    def event(self, settings, real_init):
+        _plugin_settings()
+        return _request_error_event(settings, real_init)
+
+    def test_no_user(self, event):
+        assert "user" not in event
+
+    def test_no_cookies(self, event):
+        assert "cookies" not in event["request"]
+        assert _headers(event)["cookie"] == FILTERED
+
+    def test_client_ip_headers_are_filtered(self, event):
+        headers = _headers(event)
+        assert headers["x-forwarded-for"] == FILTERED
+        assert headers["x-real-ip"] == FILTERED
+
+    def test_no_remote_addr(self, event):
+        assert "REMOTE_ADDR" not in event["request"].get("env", {})

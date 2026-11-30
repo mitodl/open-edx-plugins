@@ -16,6 +16,28 @@ Unreleased
 
 *
 
+[0.7.0] - 2026-11-30
+********************
+
+Changed
+=======
+
+* Require ``sentry-sdk>=3.0.2,<4``. The next major release is excluded until
+  this plugin is checked against it, because 3.0.0 broke ``sentry_sdk.init``
+  at settings load.
+* ``SENTRY_SEND_DEFAULT_PII`` now sets the SDK's ``data_collection`` option,
+  which replaced ``send_default_pii`` in sentry-sdk 3. With it off, events
+  carry the same data as under sentry-sdk 2: no user or client IP, no
+  cookies, ``X-Forwarded-For`` and ``X-Real-IP`` filtered, and no Redis
+  arguments, Celery task arguments or LLM inputs and outputs. sentry-sdk 3's
+  own defaults collect all of those.
+* ``LoggingIntegration`` passes ``level=None`` and ``breadcrumb_level=INFO``.
+  sentry-sdk 3 renamed the breadcrumb threshold to ``breadcrumb_level`` and
+  made ``level`` the Sentry Logs threshold, so the old ``level=INFO`` would
+  have sent every INFO record to Sentry Logs.
+* With ``SENTRY_USER_HASH_KEY`` set, the SDK's user is removed from spans by
+  ``before_send_span``. sentry-sdk 3 removed ``before_send_transaction``.
+
 [0.6.2] - 2026-11-24
 ********************
 

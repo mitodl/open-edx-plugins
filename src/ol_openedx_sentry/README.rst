@@ -77,16 +77,21 @@ never initialized.
      - ``"never"``
      - Maps to the SDK's ``max_request_body_size`` (``"never"``, ``"small"``,
        ``"medium"``, ``"always"``). Request bodies are *not* gated on
-       ``SENTRY_SEND_DEFAULT_PII`` -- the SDK sets ``request.data``
-       unconditionally and this is the only control -- so it defaults to
-       ``"never"``. ``"small"`` still admits 1,000-byte bodies, which is
+       ``SENTRY_SEND_DEFAULT_PII`` -- the plugin always lists incoming request
+       bodies in ``data_collection`` and this is the only control -- so it
+       defaults to ``"never"``. ``"small"`` still admits 1,000-byte bodies, which is
        enough for a graded xblock submission; operators opt in per
        deployment.
    * - ``SENTRY_SEND_DEFAULT_PII``
      - ``False``
      - When ``True``, attaches identifying data (user id, username, client IP)
        to events. Off by default for FERPA/privacy reasons; operators opt in
-       per deployment.
+       per deployment. sentry-sdk 3 has no ``send_default_pii`` option, so the
+       plugin translates this into the SDK's ``data_collection`` setting. Off,
+       it withholds what ``send_default_pii=False`` withheld in sentry-sdk 2:
+       user identity and client IP, cookies, the ``X-Forwarded-For`` and
+       ``X-Real-IP`` headers, Redis command arguments, Celery task arguments
+       and LLM prompts and responses. On, it uses the SDK's defaults.
    * - ``SENTRY_USER_HASH_KEY``
      - unset
      - Secret key for the hashed user id. When set, the plugin appends
@@ -153,8 +158,9 @@ raising inside ``before_send``.
 default the Sentry SDK promotes ``ERROR``-and-above log records into standalone
 issues. Because Open edX (via ``ol_openedx_logging``) emits structured
 structlog/stdlib logs heavily, that default produces duplicate and noisy Sentry
-issues. This plugin therefore installs ``LoggingIntegration(level=INFO,
-event_level=None)`` so log records become breadcrumbs only. Uncaught exceptions
+issues. This plugin therefore installs ``LoggingIntegration(level=None,
+breadcrumb_level=INFO, event_level=None)`` so log records become breadcrumbs
+only. Uncaught exceptions
 are still captured by the Django integration, so real errors are not lost.
 Operators who want the old log-as-event behavior can set
 ``SENTRY_LOG_EVENT_LEVEL``.
@@ -193,15 +199,17 @@ primary key.
   Celery tasks, code running outside the plugin's middleware (an outer
   middleware, a streaming response body), or a request whose user can't be
   loaded.
-* Performance transactions carry no user. The SDK finishes a request's
-  transaction after the plugin's middleware has returned, so the plugin only
-  removes the SDK's user from them. The hashed id is on error events.
+* Performance spans carry no user. A request's spans can finish after the
+  plugin's middleware has returned, so the plugin only removes the SDK's
+  ``user.*`` attributes from them. The hashed id is on error events.
 * That holds if ``SENTRY_SEND_DEFAULT_PII`` is also on, but cookies, headers
   and the ``REMOTE_ADDR`` request field are still governed by that flag. Leave
   it off.
 
-**Sentry's structured Logs feature is intentionally left OFF.** The plugin does
-not enable ``enable_logs`` / ``_experiments`` log ingestion. Application logs
+**Sentry's structured Logs feature is intentionally left OFF.** In sentry-sdk 3
+the ``LoggingIntegration``'s ``level`` option is the Sentry Logs threshold and
+defaults to ``INFO``, with no separate switch, so the plugin passes
+``level=None``. Application logs
 already ship to Loki via ``ol_openedx_logging``, so enabling Sentry Logs would
 double-ingest the same records. Sentry is used for error and (optionally)
 performance data; Loki remains the system of record for logs.
