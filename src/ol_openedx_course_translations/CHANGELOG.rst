@@ -29,11 +29,11 @@ Fixed
   If the LLM drops an answer, that text is left in the source language. The
   answer word stays in the source language everywhere in that problem's text,
   so with ``answer="true"`` the word "true" stays English while "false" is
-  translated. An answer that only appears in an ``<answer>`` grader's code
-  isn't protected.
+  translated. An answer that only appears in an ``<answer>`` grader's code, or
+  that inline markup splits (``<b>New</b> York``), isn't protected.
 - The text of ``<answer>`` (Python graders), ``<grader_payload>`` and old-style
-  ``<additional_answer>`` is no longer sent for translation. Feedback messages written inside an ``<answer>``
-  grader now stay in the source language. Text right after a skipped element
+  ``<additional_answer>`` is no longer sent for translation. Feedback messages
+  written inside an ``<answer>`` grader now stay in the source language. Text right after a skipped element
   (such as ``</script>``) is now translated; it was skipped with the element.
 - A dropdown's ``correct`` is no longer translated on its own. It is set to the
   translated option at the source answer's position, because capa needs an
@@ -44,12 +44,13 @@ Fixed
   source dropdown whose own options repeat or don't include ``correct``. The
   validation pass is held to the same rules. Options are matched by position,
   so an LLM that reorders them would move the answer.
-- For course XML/HTML files, the optional validation pass is kept only when it
-  changes nothing but translatable text. Output that drops or moves an element,
-  changes which expected answers an element's text quotes (including their
-  case), points a dropdown's ``correct`` at a different option (or at none), or
-  edits grading code, untranslated attributes or skipped text is discarded. Course updates still only check
-  that the output is markup.
+- For course XML/HTML files and course updates, the optional validation pass is
+  kept only when it changes nothing but translatable text. Output that drops,
+  moves or renames an element, changes which expected answers a text or
+  attribute quotes (including their case), points a dropdown's ``correct`` at a
+  different option (or at none), or edits grading code, untranslated attributes
+  or skipped text is discarded. The translation benchmark applies the same check
+  to its validator arms.
 - The translation log row is written after the import succeeds, not before, and
   its stats name the target course. A failed log write no longer reports an
   imported course as a failed translation.

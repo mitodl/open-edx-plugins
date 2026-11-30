@@ -801,20 +801,27 @@ class HtmlXmlTranslationHelper:
         answer_pattern = self._expected_answer_pattern(root)
         tree = root.getroottree()
 
-        def quoted_answers(el: etree._Element) -> list[str]:
+        def quoted_answers(el: etree._Element) -> list:
             if not answer_pattern:
                 return []
-            # Answers can be quoted in translatable attributes like label too
-            visible = [
-                el.text if self._should_translate_text_in_element(el) else None,
-                el.tail,
-                *(v for n, v in el.attrib.items() if self._is_translatable_attr(el, n)),
+            # Per slot, so an answer can't move from a label into the text
+            slots = [
+                ("text", el.text if self._should_translate_text_in_element(el) else ""),
+                ("tail", el.tail),
+                *sorted(
+                    (n, v)
+                    for n, v in el.attrib.items()
+                    if self._is_translatable_attr(el, n)
+                ),
             ]
-            return answer_pattern.findall("\n".join(t for t in visible if t))
+            return [
+                (slot, answer_pattern.findall(value or "")) for slot, value in slots
+            ]
 
         return [
             (
-                tree.getpath(el),
+                # The path alone shows default-namespaced tags as *[n]
+                (tree.getpath(el), el.tag),
                 quoted_answers(el),
                 # Whole content, so code after a comment inside <script> counts too
                 None
@@ -922,6 +929,9 @@ class HtmlXmlTranslationHelper:
             if self._looks_like_nontranslatable(core):
                 return
             protected: list[str] = []
+            # shortcut: matched within one text piece, so an answer split by
+            # inline markup ("<b>New</b> York") isn't protected; match across
+            # an element's itertext() if courses format answers that way
             if answer_pattern:
 
                 def to_placeholder(match: re.Match) -> str:

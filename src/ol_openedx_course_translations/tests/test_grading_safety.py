@@ -294,6 +294,53 @@ def test_validation_rejects_answers_or_inputs_that_moved(candidate):
     assert not keeps_markup_structure(TWO_PROMPTS, candidate, is_xml=True)
 
 
+LABELLED = (
+    '<problem><customresponse expect="yes"><textline label="Type yes"/>'
+    "Then submit.</customresponse></problem>"
+)
+MATH = (
+    '<problem><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>'
+    "</problem>"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "candidate"),
+    [
+        # The answer moved from the input's label into the text after it
+        (
+            LABELLED,
+            LABELLED.replace("Type yes", "Tapez oui").replace("submit.", "submit yes."),
+        ),
+        # lxml writes default-namespaced elements as *[n] in their path
+        (MATH, MATH.replace("<mi>x</mi>", "<mo>x</mo>")),
+    ],
+)
+def test_validation_rejects_a_change_the_path_or_text_hides(source, candidate):
+    assert not keeps_markup_structure(source, candidate, is_xml=True)
+
+
+def test_a_course_update_validation_that_drops_an_element_is_discarded(tmp_path):
+    updates = tmp_path / "updates.items.json"
+    updates.write_text('[{"content": "<p>Hi</p><p>Bye</p>"}]', encoding="utf-8")
+    provider = mock.Mock()
+    provider.translate_text.side_effect = lambda text, *_args, **_kwargs: text
+    provider.validate_translation.return_value = "<p>Salut</p>"
+
+    with mock.patch.object(tasks, "get_translation_provider", return_value=provider):
+        tasks.translate_info_updates_task.run(
+            str(updates),
+            "en",
+            "fr",
+            "openai",
+            "gpt-5.2",
+            translation_validation_provider_name="openai",
+            translation_validation_model="gpt-5.2",
+        )
+
+    assert "Bye" in updates.read_text(encoding="utf-8")
+
+
 HTML_PAGE = "<p>Hello there</p><script>var answer = 1;</script>"
 
 

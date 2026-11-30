@@ -432,12 +432,19 @@ def translate_info_updates_task(  # noqa: PLR0913, PLR0917, C901
                         str(e),
                     )
 
-                if validated_content and looks_like_markup(validated_content):
+                if (
+                    validated_content
+                    and looks_like_markup(validated_content)
+                    and keeps_markup_structure(
+                        translated_content, validated_content, is_xml=False
+                    )
+                ):
                     translated_content = validated_content
                 elif validated_content is not None:
                     logger.warning(
-                        "updates.items.json validation provider returned "
-                        "non-markup output for %s; keeping original translation. "
+                        "updates.items.json validation provider returned output "
+                        "that is not markup or changes more than translatable "
+                        "text for %s; keeping original translation. "
                         "Response snippet: %r",
                         updates_file_path_str,
                         validated_content[:500],
@@ -633,13 +640,11 @@ def benchmark_validate_task(
         if not looks_like_markup(reviewed):
             msg = "validator returned no markup"
             raise RuntimeError(msg)  # noqa: TRY301
-        _, before_elements = units_and_elements(source_arm.translated_content)
-        _, after_elements = units_and_elements(reviewed)
-        if after_elements != before_elements:
-            msg = (
-                f"validator changed the markup structure "
-                f"({before_elements} elements in, {after_elements} out)"
-            )
+        # The same check production uses before keeping a validation
+        if not keeps_markup_structure(
+            source_arm.translated_content, reviewed, is_xml=False
+        ):
+            msg = "validator changed the markup structure"
             raise RuntimeError(msg)  # noqa: TRY301
     except TRANSIENT_PROVIDER_ERRORS:
         raise
