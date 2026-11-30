@@ -13,6 +13,16 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[0.13.1] - 2026-12-03
+~~~~~~~~~~~~~~~~~~~~~
+Fixed
+-----
+- HTML pages no longer come out with mangled non-ASCII characters ("R²" as
+  "RÂ²", "–" as "â€“"). The HTML parser was given UTF-8 bytes without being
+  told their encoding, so it guessed Latin-1 for pages with no ``<meta
+  charset>``. It garbled the source before translation, so it hit every
+  language, and the LLM sometimes repaired it and sometimes kept it.
+
 [0.13.0] - 2026-11-30
 ~~~~~~~~~~~~~~~~~~~~~
 Added

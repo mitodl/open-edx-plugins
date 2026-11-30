@@ -685,6 +685,9 @@ class HtmlXmlTranslationHelper:
         parser = etree.HTMLParser(
             no_network=True,
             remove_blank_text=False,
+            # Without it lxml guesses Latin-1 for bytes with no <meta charset>,
+            # so "R²" came back as "RÂ²"
+            encoding="utf-8",
         )
         return etree.fromstring(raw.encode("utf-8"), parser=parser)
 
