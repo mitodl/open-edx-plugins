@@ -2923,7 +2923,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-richconsole" },
     { name = "opentelemetry-instrumentation-django" },
     { name = "python-json-logger", specifier = ">=3.0.0" },
-    { name = "sentry-sdk", specifier = ">=2.0.0" },
+    { name = "sentry-sdk", specifier = ">=3.0.2,<4" },
     { name = "social-auth-core", specifier = ">=4.5.4" },
     { name = "xblock" },
 ]
