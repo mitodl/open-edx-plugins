@@ -356,6 +356,17 @@ def test_validation_rejects_a_change_the_path_or_text_hides(source, candidate):
     assert not keeps_markup_structure(source, candidate, is_xml=True)
 
 
+def test_validation_keeps_a_fix_to_a_hint_inside_an_additional_answer():
+    source = (
+        '<problem><stringresponse answer="blue"><additional_answer answer="navy">'
+        "<correcthint>Navy is a shade.</correcthint></additional_answer>"
+        "</stringresponse></problem>"
+    )
+    fixed = source.replace("is a shade.", "is a dark shade.")
+
+    assert keeps_markup_structure(source, fixed, is_xml=True)
+
+
 def test_a_course_update_validation_that_drops_an_element_is_discarded(tmp_path):
     updates = tmp_path / "updates.items.json"
     updates.write_text('[{"content": "<p>Hi</p><p>Bye</p>"}]', encoding="utf-8")

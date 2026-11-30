@@ -839,10 +839,10 @@ class HtmlXmlTranslationHelper:
                 # The path alone shows default-namespaced tags as *[n]
                 (tree.getpath(el), el.tag),
                 quoted_answers(el),
-                # Whole content, so code after a comment inside <script> counts too
-                None
-                if self._should_translate_text_in_element(el)
-                else etree.tostring(el, encoding="unicode", with_tail=False),
+                # Its own text only: text after a comment inside it and its
+                # child elements (a hint in <additional_answer>) are entries of
+                # their own below
+                None if self._should_translate_text_in_element(el) else el.text,
                 sorted(
                     (name, None if self._is_translatable_attr(el, name) else value)
                     for name, value in el.attrib.items()
