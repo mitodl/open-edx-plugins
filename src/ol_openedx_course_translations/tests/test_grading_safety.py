@@ -133,6 +133,18 @@ def test_an_expect_is_not_split_on_or():
     assert units == ["Type ⟦0⟧"]
 
 
+def test_a_customresponse_answer_attribute_is_protected_too():
+    # capa grades against @answer when a customresponse has no @expect
+    raw = (
+        '<problem><customresponse cfn="check" answer="yes">'
+        "<label>Type yes to continue</label></customresponse></problem>"
+    )
+
+    units, _ = translate(raw, str)
+
+    assert units == ["Type ⟦0⟧ to continue"]
+
+
 @pytest.mark.parametrize(
     ("candidate", "keeps"),
     [
@@ -310,6 +322,7 @@ LABELLED = (
     '<problem><customresponse expect="yes"><textline label="Type yes"/>'
     "Then submit.</customresponse></problem>"
 )
+TABLE = "<problem><p>Mean height</p><table><tr><td>3.2</td></tr></table></problem>"
 COMMENTED = (
     '<problem><stringresponse answer="yes"><p>Type <!-- c --> yes now</p>'
     "<textline/></stringresponse></problem>"
@@ -335,6 +348,8 @@ MATH = (
             COMMENTED,
             COMMENTED.replace("yes now", "oui now"),
         ),
+        # Nor can numbers, which a problem's answer may be computed from
+        (TABLE, TABLE.replace(">3.2<", ">4.2<")),
     ],
 )
 def test_validation_rejects_a_change_the_path_or_text_hides(source, candidate):

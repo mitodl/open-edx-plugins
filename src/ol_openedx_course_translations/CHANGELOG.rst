@@ -22,10 +22,10 @@ Added
 
 Fixed
 -----
-- A problem's expected answers (customresponse ``expect``, non-regexp
-  stringresponse ``answer`` and ``additional_answer``, including the older
-  stringresponse ``_or_`` and text forms) stay untranslated where its text quotes
-  them. A French run asked learners to type "oui" while the grader wanted "yes".
+- A problem's expected answers (customresponse ``expect`` or ``answer``,
+  non-regexp stringresponse ``answer`` and ``additional_answer``, including the
+  older stringresponse ``_or_`` and text forms) stay untranslated where its
+  text quotes them. A French run asked learners to type "oui" while the grader wanted "yes".
   If the LLM drops an answer, that text is left in the source language. The
   answer word stays in the source language everywhere in that problem's text,
   so with ``answer="true"`` the word "true" stays English while "false" is
@@ -49,9 +49,10 @@ Fixed
   kept only when it changes nothing but translatable text. Output that drops,
   moves or renames an element, changes which expected answers a text or
   attribute quotes (including their case), points a dropdown's ``correct`` at a
-  different option (or at none), or edits grading code, untranslated attributes
-  or skipped text, or text after a comment, is discarded. The translation
-  benchmark applies the same check to its validator arms.
+  different option (or at none), or edits grading code, untranslated attributes,
+  skipped text, untranslated numbers or links, or text after a comment, is
+  discarded. The translation benchmark applies the same check to its validator
+  arms.
 - The translation log row is written after the import succeeds, not before, so
   a row means a translated course, and its stats name the target course. A
   failed log write after the import only warns.

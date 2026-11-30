@@ -657,6 +657,8 @@ class HtmlXmlTranslationHelper:
     # (no expect attribute) isn't found; parse the grader if courses rely on it.
     _EXPECTED_ANSWERS_XPATH = (
         "//customresponse/@expect"
+        # capa falls back to @answer when a customresponse has no @expect
+        " | //customresponse[not(@expect)]/@answer"
         " | //stringresponse[not(contains(@type, 'regexp'))]/@answer"
         " | //stringresponse[not(contains(@type, 'regexp'))]/additional_answer/@answer"
         # Pre-2015 OLX puts it in the text; capa copies that to @answer on load
@@ -813,8 +815,6 @@ class HtmlXmlTranslationHelper:
         tree = root.getroottree()
 
         def quoted_answers(el: etree._Element) -> list:
-            if not answer_pattern:
-                return []
             # Per slot, so an answer can't move from a label into the text
             slots = [
                 ("text", el.text if self._should_translate_text_in_element(el) else ""),
@@ -825,9 +825,14 @@ class HtmlXmlTranslationHelper:
                     if self._is_translatable_attr(el, n)
                 ),
             ]
-            return [
-                (slot, answer_pattern.findall(value or "")) for slot, value in slots
-            ]
+            return [(slot, slot_shape(value or "")) for slot, value in slots]
+
+        def slot_shape(value: str) -> str | list[str]:
+            # Numbers, URLs and the like are never translated, so they must
+            # come back as they were; elsewhere only the quoted answers matter
+            if value.strip() and self._looks_like_nontranslatable(value.strip()):
+                return value
+            return answer_pattern.findall(value) if answer_pattern else []
 
         return [
             (
@@ -922,9 +927,11 @@ class HtmlXmlTranslationHelper:
 
     def extract_units(  # noqa: C901
         self, raw: str
-    ) -> tuple[etree._Element, list[str], list[_TranslationUnitRef]]:
+    ) -> tuple[etree._Element | None, list[str], list[_TranslationUnitRef]]:
         """
         Parse markup and extract a list of dedicated translation units.
+
+        The root is None, with no units, when the markup has no element at all.
 
         Returns:
             (root, units, refs)
@@ -932,7 +939,9 @@ class HtmlXmlTranslationHelper:
             - units: list of *core* strings to translate (trimmed, no outer ws)
             - refs: parallel list of references describing where each unit belongs
         """
-        root = self.parse(raw)
+        root = self.parse_or_none(raw)
+        if root is None:
+            return root, [], []
 
         units: list[str] = []
         refs: list[_TranslationUnitRef] = []

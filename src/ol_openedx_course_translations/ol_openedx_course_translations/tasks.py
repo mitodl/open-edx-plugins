@@ -256,7 +256,7 @@ def translate_file_task(  # noqa: PLR0913, PLR0917, PLR0912, C901
             elif looks_like_markup(validated_content) and keeps_markup_structure(
                 translated_content,
                 validated_content,
-                is_xml=file_path.suffix == ".xml",
+                is_xml=tag_handling_mode == "xml",
             ):
                 translated_content = validated_content
             else:

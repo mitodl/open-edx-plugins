@@ -38,13 +38,9 @@ class Benchmark:
 
 def translatable_units(markup: str) -> list[str]:
     """Extract the translatable units, for the arm checks."""
-    helper = HtmlXmlTranslationHelper(is_xml=False)
-    # No element at all (a lone comment, DOCTYPE, PI or CDATA section) is
-    # "nothing to translate", reported rather than left to raise deeper in
-    if helper.parse_or_none(markup) is None:
-        return []
-    _, units, _ = helper.extract_units(markup)
-    return units
+    # No element at all (a lone comment, DOCTYPE, PI or CDATA section) gives
+    # no units: "nothing to translate", rather than an error deeper in
+    return HtmlXmlTranslationHelper(is_xml=False).extract_units(markup)[1]
 
 
 def read_benchmark(block_id: str) -> Benchmark:
