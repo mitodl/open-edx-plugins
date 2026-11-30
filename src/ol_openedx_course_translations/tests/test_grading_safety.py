@@ -235,20 +235,15 @@ REPEATED = (
 
 
 @pytest.mark.parametrize(
-    ("source", "reason"),
-    [
-        (REPEATED, "repeat"),
-        (MONTHS.replace('correct="April"', ""), "repeat"),
-        (MONTHS, "can't be matched"),
-    ],
+    "source", [REPEATED, MONTHS.replace('correct="April"', ""), MONTHS]
 )
-def test_a_dropdown_kept_in_the_source_language_is_logged(source, reason, caplog):
+def test_a_dropdown_kept_in_the_source_language_is_logged(source, caplog):
     _, translated = translate(
         source, lambda unit: "('oui','non','oui')" if unit.startswith("(") else unit
     )
 
     assert "oui" not in translated
-    assert reason in caplog.text
+    assert "Keeping the source options" in caplog.text
 
 
 def test_validation_keeps_a_dropdown_that_cant_be_matched_by_position():
@@ -256,6 +251,47 @@ def test_validation_keeps_a_dropdown_that_cant_be_matched_by_position():
     validated = REPEATED.replace('correct="yes"', 'correct="no"')
 
     assert not keeps_markup_structure(REPEATED, validated, is_xml=True)
+
+
+def test_old_style_additional_answer_text_is_never_translated():
+    raw = (
+        '<problem><stringresponse answer="b">'
+        "<additional_answer>a</additional_answer><textline/>"
+        "</stringresponse></problem>"
+    )
+
+    units, _ = translate(raw, str)
+
+    assert units == []
+    assert not keeps_markup_structure(raw, raw.replace(">a<", ">un<"), is_xml=True)
+
+
+TWO_PROMPTS = (
+    '<problem><customresponse expect="yes"><p>Type yes</p><textline/>'
+    '</customresponse><customresponse expect="no"><p>Type no</p><textline/>'
+    "</customresponse></problem>"
+)
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        # Prompts swapped between the two responses
+        TWO_PROMPTS.replace("Type yes", "TMP")
+        .replace("Type no", "Type yes")
+        .replace("TMP", "Type no"),
+        # A case-sensitive grader would reject what the prompt now says
+        TWO_PROMPTS.replace("Type yes", "Type YES"),
+        # An input moved out of its response
+        TWO_PROMPTS.replace(
+            "<textline/></customresponse><customresponse",
+            "</customresponse><textline/><customresponse",
+            1,
+        ),
+    ],
+)
+def test_validation_rejects_answers_or_inputs_that_moved(candidate):
+    assert not keeps_markup_structure(TWO_PROMPTS, candidate, is_xml=True)
 
 
 HTML_PAGE = "<p>Hello there</p><script>var answer = 1;</script>"

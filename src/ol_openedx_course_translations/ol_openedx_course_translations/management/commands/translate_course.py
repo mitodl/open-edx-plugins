@@ -214,7 +214,6 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--yes",
-            dest="yes",
             action="store_true",
             help="Skip the confirmation prompt, for runs with no one to answer it.",
         )

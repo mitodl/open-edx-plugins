@@ -641,9 +641,16 @@ class HtmlXmlTranslationHelper:
     """
 
     # Tags whose text content should not be translated (non-user-visible).
-    # answer holds a problem's Python grader and grader_payload its external
-    # grader's config, so translating either can break grading.
-    _SKIP_TEXT_TAGS = {"script", "style", "answer", "grader_payload"}
+    # answer holds a problem's Python grader, grader_payload its external
+    # grader's config and additional_answer (in old OLX) an accepted answer, so
+    # translating any of them can break grading.
+    _SKIP_TEXT_TAGS = {
+        "script",
+        "style",
+        "answer",
+        "grader_payload",
+        "additional_answer",
+    }
     # Answers the platform compares a learner's input against. A regexp
     # stringresponse answer is a pattern, not text a learner types.
     # shortcut: an answer that only appears inside an <answer> grader's Python
@@ -775,13 +782,13 @@ class HtmlXmlTranslationHelper:
 
     def locked_shape(self, raw: str) -> list:
         """
-        Everything in the markup that translation must not change: each element's
-        tag, its attribute names, the values of attributes that aren't translated,
-        the content of elements whose text isn't translated, which dropdown
-        option is the correct one, and how often the
-        problem's expected answers appear in its text. When an answer is also a
-        common word in the target language ("no" in Spanish), a validator fix
-        that drops one use of it is rejected too; the first translation is kept.
+        Everything in the markup that translation must not change: where each
+        element sits, its attribute names, the values of attributes that aren't
+        translated, the content of elements whose text isn't translated, which
+        dropdown option is the correct one, and the exact expected answers each
+        element's text quotes. When an answer is also a common word in the target
+        language ("no" in Spanish), a validator fix that drops one use of it is
+        rejected too; the first translation is kept.
         """
         try:
             root = self.parse(raw)
@@ -792,24 +799,23 @@ class HtmlXmlTranslationHelper:
         if root is None:
             return []
         answer_pattern = self._expected_answer_pattern(root)
-        answers = []
-        if answer_pattern:
+        tree = root.getroottree()
+
+        def quoted_answers(el: etree._Element) -> list[str]:
+            if not answer_pattern:
+                return []
             # Answers can be quoted in translatable attributes like label too
             visible = [
-                *root.itertext(),
-                *(
-                    value
-                    for el in self._iter_elements(root)
-                    for name, value in el.attrib.items()
-                    if self._is_translatable_attr(el, name)
-                ),
+                el.text if self._should_translate_text_in_element(el) else None,
+                el.tail,
+                *(v for n, v in el.attrib.items() if self._is_translatable_attr(el, n)),
             ]
-            answers = sorted(
-                found.casefold() for found in answer_pattern.findall(" ".join(visible))
-            )
-        return [answers] + [
+            return answer_pattern.findall("\n".join(t for t in visible if t))
+
+        return [
             (
-                el.tag,
+                tree.getpath(el),
+                quoted_answers(el),
                 # Whole content, so code after a comment inside <script> counts too
                 None
                 if self._should_translate_text_in_element(el)
@@ -820,7 +826,7 @@ class HtmlXmlTranslationHelper:
                     # A dropdown's correct is checked by _dropdown_answer below
                     if not (name == "correct" and self._is_dropdown(el))
                 ),
-                self._dropdown_answer(el),
+                self._is_dropdown(el) and self._dropdown_answer(el),
             )
             for el in self._iter_elements(root)
         ]
@@ -852,16 +858,14 @@ class HtmlXmlTranslationHelper:
         parsed = [token[1:-1].replace("&#39;", "'") for token in tokens]
         return parsed if len(set(parsed)) == len(parsed) else None
 
-    def _dropdown_answer(self, el: etree._Element) -> tuple | None:
+    def _dropdown_answer(self, el: etree._Element) -> tuple:
         """
-        (index of the correct option, option count) for a dropdown, else None.
+        (index of the correct option, option count) for a dropdown.
 
         When the options can't be matched up by position (unreadable, repeated,
         or `correct` isn't one of them), (-1, options, correct) instead, so the
         dropdown is compared exactly as written.
         """
-        if not self._is_dropdown(el):
-            return None
         options = self._parse_options(el.get("options", ""))
         if not options or el.get("correct") not in options:
             return (-1, el.get("options"), el.get("correct"))
@@ -876,22 +880,18 @@ class HtmlXmlTranslationHelper:
         an exact match. If the translated options can't be matched up with the
         source ones, the dropdown keeps its source options.
         """
-        # Only called for <optioninput options>, so answer is never None
-        answer = self._dropdown_answer(el) or (-1,)
-        index = answer[0]
+        index, count, *_ = self._dropdown_answer(el)
         options = self._parse_options(translated)
         # shortcut: matched by position, so an LLM that reorders the options
         # moves the answer; compare meanings if reordering shows up in practice
-        if index >= 0 and options and len(options) == answer[1]:
+        if index >= 0 and options and len(options) == count:
             el.set("options", translated)
             el.set("correct", options[index])
             return
         logger.warning(
-            "Keeping the source options of the dropdown at %s: %s. LLM output: %r",
+            "Keeping the source options of the dropdown at %s: they or their "
+            "translation can't be matched up by position. LLM output: %r",
             el.getroottree().getpath(el),
-            "its options repeat or don't include its correct answer"
-            if index < 0
-            else "the translated options can't be matched up with them",
             translated[:200],
         )
 
