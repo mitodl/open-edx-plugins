@@ -186,13 +186,13 @@ and ``usage_key``. No ``data_collection`` setting avoids it (``allowlist`` mode
 applies the same built-in terms), while sentry-sdk 2 sent query strings
 unfiltered. Keys in the URL path are not affected.
 
-**LoggingIntegration is configured explicitly with ``event_level=None``.** By
-default the Sentry SDK promotes ``ERROR``-and-above log records into standalone
-issues. Because Open edX (via ``ol_openedx_logging``) emits structured
-structlog/stdlib logs heavily, that default produces duplicate and noisy Sentry
-issues. This plugin therefore installs ``LoggingIntegration(level=None,
-breadcrumb_level=INFO, event_level=None)`` so log records become breadcrumbs
-only. Uncaught exceptions
+**LoggingIntegration is configured explicitly with ``event_level=None``.**
+sentry-sdk 2 promoted ``ERROR``-and-above log records into standalone issues by
+default (sentry-sdk 3 defaults ``event_level`` to ``None``). Because Open edX
+(via ``ol_openedx_logging``) emits structured structlog/stdlib logs heavily,
+that produced duplicate and noisy Sentry issues. This plugin therefore installs
+``LoggingIntegration(level=None, breadcrumb_level=INFO, event_level=None)`` so
+log records become breadcrumbs only. Uncaught exceptions
 are still captured by the Django integration, so real errors are not lost.
 Operators who want the old log-as-event behavior can set
 ``SENTRY_LOG_EVENT_LEVEL``.
