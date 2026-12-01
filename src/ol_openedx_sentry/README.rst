@@ -177,6 +177,15 @@ includes ``key``, which would hide ``course_key`` and ``usage_key``.
 which edx-platform attaches to log records and which therefore reaches log
 breadcrumbs. A client IP inside a log message string is not filtered.
 
+**Query parameters are filtered by sentry-sdk 3's own denylist.** sentry-sdk 3
+replaces the value of any query parameter whose name contains one of its
+built-in terms (``key``, ``sid``, ``token``, ``session`` and others) with
+``[Filtered]``, in the event's ``query_string`` and in the ``http.query`` and
+``url.full`` span attributes, with PII on or off. That includes ``course_key``
+and ``usage_key``. No ``data_collection`` setting avoids it (``allowlist`` mode
+applies the same built-in terms), while sentry-sdk 2 sent query strings
+unfiltered. Keys in the URL path are not affected.
+
 **LoggingIntegration is configured explicitly with ``event_level=None``.** By
 default the Sentry SDK promotes ``ERROR``-and-above log records into standalone
 issues. Because Open edX (via ``ol_openedx_logging``) emits structured
