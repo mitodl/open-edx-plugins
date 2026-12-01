@@ -27,11 +27,13 @@ Changed
   so the plugin's ``sentry_sdk.init`` call raised ``TypeError`` at settings
   load.
 * ``SENTRY_SEND_DEFAULT_PII`` now sets the SDK's ``data_collection`` option,
-  which replaced ``send_default_pii`` in sentry-sdk 3. With it off, events
-  carry the same data as under sentry-sdk 2: no user or client IP, no
-  cookies, client-IP proxy headers filtered (``Fastly-Client-IP`` too, which
-  sentry-sdk 2 sent), and no Redis arguments, Celery task arguments, GraphQL
-  documents and variables, or LLM inputs and outputs. sentry-sdk 3's own defaults collect all of those.
+  which replaced ``send_default_pii`` in sentry-sdk 3. With it off, the
+  plugin withholds the same categories of data as sentry-sdk 2: user and
+  client IP, cookies, client-IP proxy headers (``Fastly-Client-IP`` too,
+  which sentry-sdk 2 sent), Redis arguments, Celery task arguments, GraphQL
+  documents and variables, and LLM inputs and outputs. sentry-sdk 3 filters
+  some of them differently (headers by substring, Celery arguments omitted
+  rather than ``[Filtered]``), and its own defaults collect all of them.
 * Values under secret-like keys (``password``, ``token``, ``api_key``,
   ``session`` and the rest of sentry-sdk 2's default denylist) are replaced
   with ``[Filtered]`` again, with PII on or off. sentry-sdk 3 removed the
