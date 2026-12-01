@@ -71,6 +71,7 @@ def _request_error_event(settings, transport):
         "HTTP_COOKIE": SESSION_COOKIE,
         "HTTP_X_FORWARDED_FOR": CLIENT_IP,
         "HTTP_X_REAL_IP": CLIENT_IP,
+        "HTTP_FASTLY_CLIENT_IP": CLIENT_IP,
     }
     setup_testing_defaults(environ)
     with sentry_sdk.isolation_scope():
@@ -82,6 +83,9 @@ def _request_error_event(settings, transport):
 
 def _headers(event):
     return {key.lower(): value for key, value in event["request"]["headers"].items()}
+
+
+IP_HEADERS = ("x-forwarded-for", "x-real-ip", "fastly-client-ip")
 
 
 class TestPluginSettingsAgainstTheSdk:
@@ -137,11 +141,26 @@ class TestPrivacyDefaults:
 
     def test_client_ip_headers_are_filtered(self, event):
         headers = _headers(event)
-        assert headers["x-forwarded-for"] == FILTERED
-        assert headers["x-real-ip"] == FILTERED
+        for header in IP_HEADERS:
+            assert headers[header] == FILTERED
 
     def test_no_remote_addr(self, event):
         assert "REMOTE_ADDR" not in event["request"].get("env", {})
+
+
+def test_client_ip_headers_are_filtered_on_request_spans(settings, real_init):
+    """Header span attributes are filtered by the SDK, not by ``before_send``."""
+    _plugin_settings(SENTRY_TRACES_SAMPLE_RATE=1.0)
+    _request_error_event(settings, real_init)
+
+    (attributes,) = [
+        span["attributes"]
+        for payload in real_init.payloads("span")
+        for span in payload["items"]
+        if span["name"] == "/fails/"
+    ]
+    for header in IP_HEADERS:
+        assert attributes[f"http.request.header.{header}"]["value"] == [FILTERED]
 
 
 # Built at runtime: the SDK sends source lines around each frame, and a literal
@@ -168,6 +187,7 @@ class TestSecretsAreScrubbed:
         _plugin_settings(SENTRY_SEND_DEFAULT_PII=request.param)
         with sentry_sdk.isolation_scope() as scope:
             scope.set_extra("api_key", SECRET)
+            scope.set_extra("X-Api-Key", SECRET)
             sentry_sdk.add_breadcrumb(
                 message="calling the provider",
                 data={"token": SECRET, "request": {"password": SECRET}},
@@ -196,12 +216,31 @@ class TestSecretsAreScrubbed:
 
     def test_extra_and_breadcrumb_data_are_filtered(self, event):
         assert event["extra"]["api_key"] == FILTERED
+        assert event["extra"]["X-Api-Key"] == FILTERED
         (crumb,) = [
             c
             for c in event["breadcrumbs"]["values"]
             if c.get("message") == "calling the provider"
         ]
         assert crumb["data"] == {"token": FILTERED, "request": {"password": FILTERED}}
+
+
+@pytest.mark.parametrize(
+    ("pii", "expected"),
+    [(False, FILTERED), (True, CLIENT_IP)],
+    ids=["pii-off", "pii-on"],
+)
+def test_ip_keys_are_filtered_only_with_pii_off(real_init, pii, expected):
+    _plugin_settings(SENTRY_SEND_DEFAULT_PII=pii)
+    with sentry_sdk.isolation_scope() as scope:
+        scope.set_extra("ip_address", CLIENT_IP)
+        scope.set_extra("Remote-Addr", CLIENT_IP)
+        sentry_sdk.capture_message("client address")
+    sentry_sdk.flush()
+
+    (event,) = real_init.payloads("event")
+    assert event["extra"]["ip_address"] == expected
+    assert event["extra"]["Remote-Addr"] == expected
 
 
 @pytest.mark.parametrize("pii", [False, True], ids=["pii-off", "pii-on"])

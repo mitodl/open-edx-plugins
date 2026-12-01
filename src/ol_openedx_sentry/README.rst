@@ -89,9 +89,12 @@ never initialized.
        per deployment. sentry-sdk 3 has no ``send_default_pii`` option, so the
        plugin translates this into the SDK's ``data_collection`` setting. Off,
        it withholds what ``send_default_pii=False`` withheld in sentry-sdk 2:
-       user identity and client IP, cookies, the ``X-Forwarded-For`` and
-       ``X-Real-IP`` headers, Redis command arguments, Celery task arguments,
-       GraphQL documents and variables, and LLM prompts and responses. On, it
+       user identity and client IP, cookies, the proxy headers that carry the
+       client IP (any name containing ``forwarded``, ``-ip``, ``remote-``,
+       ``via`` or ``-user``, which covers ``X-Forwarded-For``, ``X-Real-IP``
+       and ``Fastly-Client-IP``), Redis command arguments, Celery task
+       arguments, GraphQL documents and variables, and LLM prompts and
+       responses. On, it
        uses the SDK's defaults. Secret-like keys are filtered either way; see
        the behavior notes.
    * - ``SENTRY_USER_HASH_KEY``

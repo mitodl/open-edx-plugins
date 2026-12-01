@@ -459,12 +459,13 @@ def _coerce_log_event_level(value: Any) -> int | None:
     return None
 
 
-# sentry-sdk 2.x's default sensitive-header list (SENSITIVE_ENV_KEYS) withheld
-# X-Forwarded-For and X-Real-IP without send_default_pii.  3.x's denylist does
-# not match either name, and behind a proxy they carry the client IP, so they
-# are added as extra terms.  Terms match as case-insensitive substrings, so
-# "forwarded" also covers the standard Forwarded header.
-_IP_HEADER_DENY_TERMS = ["forwarded", "x-real-ip"]
+# The header terms sentry-sdk 2.70 maps send_default_pii=False to
+# (data_collection._map_from_send_default_pii).  3.x's built-in denylist matches
+# none of the proxy headers that carry the client IP, and 2.x's exact-name list
+# (SENSITIVE_ENV_KEYS) missed Fastly-Client-IP.  Terms match as
+# case-insensitive substrings, so "-ip" covers X-Real-IP and Fastly-Client-IP,
+# and "forwarded" covers X-Forwarded-For and the standard Forwarded header.
+_IP_HEADER_DENY_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
 
 
 def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
