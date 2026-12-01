@@ -288,12 +288,15 @@ def test_ip_keys_are_filtered_only_with_pii_off(real_init, pii, expected):
     with sentry_sdk.isolation_scope() as scope:
         scope.set_extra("ip_address", CLIENT_IP)
         scope.set_extra("Remote-Addr", CLIENT_IP)
+        sentry_sdk.add_breadcrumb(category="log", data={"remoteip": CLIENT_IP})
         sentry_sdk.capture_message("client address")
     sentry_sdk.flush()
 
     (event,) = real_init.payloads("event")
     assert event["extra"]["ip_address"] == expected
     assert event["extra"]["Remote-Addr"] == expected
+    (crumb,) = [c for c in event["breadcrumbs"]["values"] if c.get("category") == "log"]
+    assert crumb["data"]["remoteip"] == expected
 
 
 @pytest.mark.parametrize("pii", [False, True], ids=["pii-off", "pii-on"])

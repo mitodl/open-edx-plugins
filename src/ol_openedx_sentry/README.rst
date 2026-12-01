@@ -172,7 +172,9 @@ sentry-sdk 2. The plugin does not use ``data_collection``'s
 includes ``key``, which would hide ``course_key`` and ``usage_key``.
 ``x_forwarded_for`` is filtered in both modes, as in sentry-sdk 2.70. With
 ``SENTRY_SEND_DEFAULT_PII`` off, ``ip_address``, ``remote_addr`` and
-``x_real_ip`` are filtered too, as in sentry-sdk 2.
+``x_real_ip`` are filtered too, as in sentry-sdk 2, and so is ``remoteip``,
+which edx-platform attaches to log records and which therefore reaches log
+breadcrumbs. A client IP inside a log message string is not filtered.
 
 **LoggingIntegration is configured explicitly with ``event_level=None``.** By
 default the Sentry SDK promotes ``ERROR``-and-above log records into standalone

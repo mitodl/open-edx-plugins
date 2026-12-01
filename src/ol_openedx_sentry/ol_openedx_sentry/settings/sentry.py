@@ -277,7 +277,12 @@ _SENSITIVE_KEYS = frozenset(
         "XSRF-TOKEN",
     )
 )
-_PII_KEYS = frozenset(("x_forwarded_for", "x_real_ip", "ip_address", "remote_addr"))
+# remoteip is not in 2.x's list.  edx-platform's log config attaches the client
+# IP to log records under it (edx_django_utils.logging.RemoteIpFilter), and
+# LoggingIntegration copies record attributes into breadcrumb data.
+_PII_KEYS = frozenset(
+    ("x_forwarded_for", "x_real_ip", "ip_address", "remote_addr", "remoteip")
+)
 _FILTERED = "[Filtered]"
 
 
