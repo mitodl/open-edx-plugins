@@ -92,10 +92,12 @@ never initialized.
        user identity and client IP, cookies, the proxy headers that carry the
        client IP (any name containing ``forwarded``, ``-ip``, ``remote-``,
        ``via`` or ``-user``, which covers ``X-Forwarded-For``, ``X-Real-IP``
-       and ``Fastly-Client-IP``), Redis command arguments, Celery task
-       arguments, GraphQL documents and variables, and LLM prompts and
-       responses. On, it uses the SDK's defaults, except that only incoming
-       request bodies are collected, so GraphQL response bodies are not sent.
+       and ``Fastly-Client-IP``), database query parameters (SQL, Redis and
+       other database integrations), Celery task arguments, GraphQL documents
+       and variables, and LLM prompts and responses. On, it uses the SDK's
+       defaults, except that only incoming request bodies are collected, so
+       GraphQL response bodies are not sent. Those defaults attach SQL query
+       parameters to query breadcrumbs, which sentry-sdk 2 did not do.
        Secret-like keys are filtered either way; see the behavior notes.
    * - ``SENTRY_USER_HASH_KEY``
      - unset

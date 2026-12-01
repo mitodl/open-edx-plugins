@@ -30,10 +30,11 @@ Changed
   which replaced ``send_default_pii`` in sentry-sdk 3. With it off, the
   plugin withholds the same categories of data as sentry-sdk 2: user and
   client IP, cookies, client-IP proxy headers (``Fastly-Client-IP`` too,
-  which sentry-sdk 2 sent), Redis arguments, Celery task arguments, GraphQL
-  documents and variables, and LLM inputs and outputs. sentry-sdk 3 filters
-  some of them differently (headers by substring, Celery arguments omitted
-  rather than ``[Filtered]``), and its own defaults collect all of them.
+  which sentry-sdk 2 sent), database query parameters, Celery task arguments,
+  GraphQL documents and variables, and LLM inputs and outputs. sentry-sdk 3
+  filters some of them differently (headers by substring, Celery arguments
+  omitted rather than ``[Filtered]``), and its own defaults collect all of
+  them. With it on, SQL query parameters now appear in query breadcrumbs.
 * Values under secret-like keys (``password``, ``token``, ``api_key``,
   ``session`` and the rest of sentry-sdk 2's default denylist) are replaced
   with ``[Filtered]`` again, with PII on or off. sentry-sdk 3 removed the

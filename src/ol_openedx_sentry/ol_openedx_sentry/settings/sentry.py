@@ -22,8 +22,8 @@ Design notes
 * ``SENTRY_SEND_DEFAULT_PII`` selects the SDK's ``data_collection`` settings.
   Off, it keeps what ``send_default_pii=False`` withheld in sentry-sdk 2.x: no
   user or client IP, no cookies, IP-bearing proxy headers filtered, and no
-  Redis arguments, Celery task arguments, GraphQL payloads or LLM prompts and
-  responses.
+  database query parameters, Celery task arguments, GraphQL payloads or LLM
+  prompts and responses.
 * Values under secret-like keys (``password``, ``token``, ...) are replaced
   with ``[Filtered]`` in both PII modes, restoring what sentry-sdk 2.x's
   default ``EventScrubber`` did before 3.x removed it.
@@ -503,10 +503,13 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
     """Build the SDK's ``data_collection`` option from ``SENTRY_SEND_DEFAULT_PII``.
 
     sentry-sdk 3 replaced ``send_default_pii`` with ``data_collection``, whose
-    defaults collect user identity, cookies, Redis arguments, Celery task
-    arguments, GraphQL documents and variables, and LLM inputs and outputs.
-    With PII off, this withholds each of those, which is what
-    ``send_default_pii=False`` withheld in 2.x.
+    defaults collect user identity, cookies, database query parameters (SQL,
+    Redis, pymongo, asyncpg, aiomysql and ClickHouse), Celery task arguments,
+    GraphQL documents and variables, and LLM inputs and outputs.  With PII off,
+    this withholds each of those, which is what ``send_default_pii=False``
+    withheld in 2.x.  With PII on, SQL parameters are attached to query
+    breadcrumbs, which 2.x only did under the ``record_sql_params``
+    experiment.
 
     Request bodies stay governed by ``max_request_body_size`` alone, as in 2.x.
     Only incoming request bodies are listed, and the outgoing body types are
