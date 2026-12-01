@@ -254,6 +254,15 @@ class TestIdentityNeverSurvives:
             "http.request.method": "POST",
         }
 
+    def test_span_hook_fails_closed(self, mocker):
+        mocker.patch.object(sentry, "_scrub_sensitive_keys", side_effect=RuntimeError)
+        span = SPAN_HOOK(
+            {"name": "POST /oauth2/", "attributes": {"token": "abc"}},
+            {},
+            drop_user=False,
+        )
+        assert span == {"name": "POST /oauth2/", "attributes": {}}
+
     def test_span_hook_tolerates_a_span_without_attributes(self):
         span = SPAN_HOOK({"name": "GET /courses/"}, {}, drop_user=True)
         assert span["attributes"] == {}

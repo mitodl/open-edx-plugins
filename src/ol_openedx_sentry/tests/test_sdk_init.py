@@ -312,3 +312,20 @@ def test_span_attribute_secrets_are_filtered(real_init, pii):
     (attributes,) = [span["attributes"] for span in spans]
     assert attributes["token"]["value"] == FILTERED
     assert attributes["course_key"]["value"] == COURSE_KEY
+
+
+def test_span_hook_failure_does_not_send_the_original_span(real_init, mocker):
+    """sentry-sdk 3 resends the unscrubbed span when ``before_send_span`` raises."""
+    _plugin_settings(SENTRY_TRACES_SAMPLE_RATE=1.0)
+    mocker.patch.object(sentry, "_scrub_sensitive_keys", side_effect=RuntimeError)
+    with sentry_sdk.start_span(name="call the provider") as span:
+        span.set_attribute("token", SECRET)
+    sentry_sdk.flush()
+
+    (span,) = [
+        span
+        for payload in real_init.payloads("span")
+        for span in payload["items"]
+        if span["name"] == "call the provider"
+    ]
+    assert SECRET not in json.dumps(span)

@@ -344,14 +344,26 @@ def _scrub_span(
     ``SentryUserHashMiddleware`` no longer holds the request, so a span carries
     no user rather than a hashed one.  ``before_send_span`` cannot drop a span,
     only rewrite it.
+
+    Fails closed: if the hook raised, sentry-sdk 3 would send the original
+    span and log nothing unless ``debug`` is on (``Client._capture_telemetry``),
+    so on error the span keeps its name and loses every attribute.
     """
-    attributes = _scrub_sensitive_keys(span.get("attributes") or {}, sensitive_keys)
-    if drop_user:
-        attributes = {
-            key: value
-            for key, value in attributes.items()
-            if not key.startswith("user.")
-        }
+    try:
+        attributes = _scrub_sensitive_keys(span.get("attributes") or {}, sensitive_keys)
+        if drop_user:
+            attributes = {
+                key: value
+                for key, value in attributes.items()
+                if not key.startswith("user.")
+            }
+    except Exception:
+        logger.warning(
+            "ol_openedx_sentry: could not scrub span attributes; sending the "
+            "span without any",
+            exc_info=True,
+        )
+        attributes = {}
     span["attributes"] = attributes
     return span
 

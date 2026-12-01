@@ -37,8 +37,9 @@ Changed
   default ``EventScrubber`` that did this, so ``before_send`` now filters
   those keys anywhere in the event, including stack-frame locals, extras,
   breadcrumb data and request bodies, and ``before_send_span`` filters them in
-  span attributes. Names are matched whole, as in sentry-sdk 2, so locals such
-  as ``course_key`` stay visible.
+  span attributes (sending the span with no attributes if that fails). Names
+  are matched whole, as in sentry-sdk 2, so locals such as ``course_key`` stay
+  visible.
 * ``LoggingIntegration`` passes ``level=None`` and ``breadcrumb_level=INFO``.
   sentry-sdk 3 renamed the breadcrumb threshold to ``breadcrumb_level`` and
   made ``level`` the Sentry Logs threshold, so the old ``level=INFO`` would
