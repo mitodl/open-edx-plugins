@@ -509,8 +509,10 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
     ``send_default_pii=False`` withheld in 2.x.
 
     Request bodies stay governed by ``max_request_body_size`` alone, as in 2.x.
-    Only incoming request bodies are listed: the outgoing body types are
-    collected solely by the GraphQL integrations, which 2.x did not do.
+    Only incoming request bodies are listed, and the outgoing body types are
+    left out on purpose in both modes.  Only the Ariadne and Strawberry
+    GraphQL integrations read them, for response bodies, which 2.x did collect
+    with PII on, so PII on no longer sends those.
 
     Stack-frame locals are left to ``before_send`` rather than this option's
     ``stack_frame_variables`` denylist.  That denylist matches any part of a
