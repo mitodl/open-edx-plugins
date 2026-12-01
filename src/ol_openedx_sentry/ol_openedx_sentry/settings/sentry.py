@@ -203,8 +203,8 @@ def _scrub_pg_details(event: dict[str, Any]) -> dict[str, Any]:
     (``BreadcrumbHandler._breadcrumb_from_record``),
     ``logger.error("...: %s", exc)`` puts it in ``logentry.params``
     (``EventHandler._emit``), and captured stack-frame locals carry it in frame
-    ``vars`` because ``include_local_variables`` defaults to ``True``
-    (``serialize_frame``).  Walking the whole event covers those without
+    ``vars`` because ``data_collection``'s ``stack_frame_variables`` defaults
+    to ``True`` (``serialize_frame``).  Walking the whole event covers those without
     enumerating them, and does not go stale when the SDK grows another such
     field.
 
