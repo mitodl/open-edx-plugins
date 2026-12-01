@@ -284,6 +284,7 @@ _SENSITIVE_KEYS = frozenset(
 _PII_KEYS = frozenset(
     ("x_forwarded_for", "x_real_ip", "ip_address", "remote_addr", "remoteip")
 )
+_PII_OFF_SENSITIVE_KEYS = _SENSITIVE_KEYS | _PII_KEYS
 _FILTERED = "[Filtered]"
 
 
@@ -293,7 +294,7 @@ def _sensitive_keys(*, send_default_pii: bool) -> frozenset[str]:
     :param send_default_pii: The ``SENTRY_SEND_DEFAULT_PII`` token.
     :returns: 2.x's default denylist, plus its PII denylist when PII is off.
     """
-    return _SENSITIVE_KEYS if send_default_pii else _SENSITIVE_KEYS | _PII_KEYS
+    return _SENSITIVE_KEYS if send_default_pii else _PII_OFF_SENSITIVE_KEYS
 
 
 def _scrub_sensitive_keys(node: Any, sensitive_keys: frozenset[str]) -> Any:
@@ -402,7 +403,7 @@ def sentry_event_filter(  # noqa: PLR0913 - keyword-only options bound by partia
     ignored_classes: tuple[type[BaseException], ...] = (),
     ignored_patterns: tuple[re.Pattern[str], ...] = (),
     user_hash_key: bytes | None = None,
-    sensitive_keys: frozenset[str] = _SENSITIVE_KEYS | _PII_KEYS,
+    sensitive_keys: frozenset[str] = _PII_OFF_SENSITIVE_KEYS,
 ) -> dict[str, Any] | None:
     """``before_send`` hook: drop ignored events, else tag and pass through.
 
