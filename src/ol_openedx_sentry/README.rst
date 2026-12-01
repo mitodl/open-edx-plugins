@@ -94,9 +94,9 @@ never initialized.
        ``via`` or ``-user``, which covers ``X-Forwarded-For``, ``X-Real-IP``
        and ``Fastly-Client-IP``), Redis command arguments, Celery task
        arguments, GraphQL documents and variables, and LLM prompts and
-       responses. On, it
-       uses the SDK's defaults. Secret-like keys are filtered either way; see
-       the behavior notes.
+       responses. On, it uses the SDK's defaults, except that only incoming
+       request bodies are collected, so GraphQL response bodies are not sent.
+       Secret-like keys are filtered either way; see the behavior notes.
    * - ``SENTRY_USER_HASH_KEY``
      - unset
      - Secret key for the hashed user id. When set, the plugin appends
