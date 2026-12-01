@@ -142,6 +142,7 @@ cd /openedx/open-edx-plugins
 - `--plugin <name>`: Test only specified plugin (e.g., `edx_sysadmin`)
 - `--mount-dir <path>`: Specify different mount directory
 - `--skip-build`: Skip UV installation and dependency setup (use after first run)
+- `--shard <index>/<count>`: Run only every `count`-th plugin with tests, starting at `index` (CI uses `0/3`, `1/3`, `2/3`)
 
 **Test script behavior:**
 - Activates edx-platform's venv
@@ -151,7 +152,7 @@ cd /openedx/open-edx-plugins
 - Runs pytest with coverage, picking settings in this order: `--ds=settings.test` if the plugin dir has a top-level `settings/test.py` (no plugin currently does), then `--ds=<pkg>.settings.test` when that file defines `INSTALLED_APPS` (ol_openedx_logging, ol_openedx_sentry), otherwise `--ds=lms.envs.test`
 - Some plugins (ol_openedx_chat, ol_openedx_chat_xblock, ol_openedx_course_sync, ol_openedx_canvas_integration) run a second time with CMS settings
 - CMS-only plugins run with `--ds=cms.envs.test` only: ol_openedx_uai_content_customization, plus ol_openedx_git_auto_export and ol_openedx_course_export (with `--nomigrations`)
-- Isolated plugins (`isolated_plugins`, currently openedx-companion-auth) are uninstalled after testing to avoid interference
+- Isolated plugins (`isolated_plugins`, currently openedx-companion-auth and ol-openedx-otel-monitoring) are uninstalled after testing to avoid interference
 
 ## CI/CD Workflows
 
@@ -159,7 +160,7 @@ cd /openedx/open-edx-plugins
 
 **1. CI Workflow (`.github/workflows/ci.yml`)**
 - **Triggers:** Push to main, all PRs
-- **Matrix:** Open edX branches from `.github/edx-branches.json` (master, release/verawood, release/ulmo) — Python 3.11 for ulmo, 3.12 for the others
+- **Matrix:** Open edX branches from `.github/edx-branches.json` (master, release/verawood, release/ulmo) — Python 3.11 for ulmo, 3.12 for the others; each branch is split into 3 plugin shards
 - **Steps:**
   1. Build all packages once with `uv build --all-packages` and share `dist/` as an artifact
   2. Install Tutor for the edX branch (`.github/actions/setup-tutor`)
