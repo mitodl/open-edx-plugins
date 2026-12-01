@@ -22,6 +22,9 @@ Fixed
   told their encoding, so it guessed Latin-1 for pages with no ``<meta
   charset>``. It garbled the source before translation, so it hit every
   language, and the LLM sometimes repaired it and sometimes kept it.
+- The same for OLX ``.xml`` files that start with an ``<?xml ...
+  encoding="iso-8859-1"?>`` declaration: the XML parser obeyed it although
+  the text is always handed over as UTF-8.
 
 [0.13.0] - 2026-11-30
 ~~~~~~~~~~~~~~~~~~~~~

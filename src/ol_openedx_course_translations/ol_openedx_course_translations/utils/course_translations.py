@@ -673,20 +673,23 @@ class HtmlXmlTranslationHelper:
         self.is_xml = is_xml
 
     def parse(self, raw: str) -> etree._Element:
+        # raw is always encoded to UTF-8 below, so both parsers are told so.
+        # Otherwise HTML with no <meta charset> is read as Latin-1, and an
+        # <?xml encoding=...?> or <meta charset> naming another charset wins:
+        # either way "R²" comes back as "RÂ²".
         if self.is_xml:
             parser = etree.XMLParser(
                 resolve_entities=False,
                 no_network=True,
                 recover=False,
                 remove_blank_text=False,
+                encoding="utf-8",
             )
             return etree.fromstring(raw.encode("utf-8"), parser=parser)
         # HTML: keep input formatting as much as possible; do not pretty-print later
         parser = etree.HTMLParser(
             no_network=True,
             remove_blank_text=False,
-            # Without it lxml guesses Latin-1 for bytes with no <meta charset>,
-            # so "R²" came back as "RÂ²"
             encoding="utf-8",
         )
         return etree.fromstring(raw.encode("utf-8"), parser=parser)
