@@ -342,6 +342,13 @@ class TestScrubPgDetail:
         assert result is event
         assert "learner@example.invalid" not in repr(result)
 
+    @pytest.mark.parametrize("scrub", ["_scrub_sensitive_keys", "_scrub_pg_details"])
+    def test_filter_drops_the_event_when_a_scrub_raises(self, mocker, caplog, scrub):
+        mocker.patch.object(sentry, scrub, side_effect=RuntimeError("boom"))
+        event = {"extra": {"password": "hunter2"}}  # pragma: allowlist secret
+        assert sentry.sentry_event_filter(event, {}) is None
+        assert "could not scrub the event; dropping it" in caplog.text
+
     def test_scrubs_breadcrumb_messages(self):
         """LoggingIntegration records the log message as a breadcrumb."""
         event = {

@@ -6,11 +6,12 @@ operator-configured exception types or message regexes.
 
 Design notes
 ------------
-* ``before_send`` is *fail-open*: any unexpected error is logged and the event
-  is returned rather than dropped, so a bug in the filter can never silently
-  blackhole error reporting.  The DETAIL scrub below is the exception to
-  "unfiltered" -- it runs as the filter's first statement, before anything
-  else can raise, so even a fail-open return is scrubbed.
+* ``before_send`` is *fail-open*: any unexpected error in the ignore rules or
+  tagging is logged and the event is returned rather than dropped, so a bug in
+  the filter can never silently blackhole error reporting.  The privacy
+  controls (hashed user, secret-key and DETAIL scrubs) are the exception: they
+  run first, so even a fail-open return is scrubbed, and if one of them raises
+  the event is logged and dropped.
 * Ignored exception classes and message regexes are resolved/compiled once at
   init time (not per event), so a bad import path or invalid regex is reported
   once and skipped rather than raising inside ``before_send``.
@@ -411,9 +412,11 @@ def sentry_event_filter(  # noqa: PLR0913 - keyword-only options bound by partia
     denylisted keys, replaces the user with a hashed id when ``user_hash_key``
     is given, stamps OTel trace context, and returns the event.
 
-    Fail-open: any unexpected error is logged and the event is returned, so a
-    bug here can never silently drop error reporting.  The scrub runs first so
-    that the fail-open path still returns a scrubbed event.
+    Fail-open, except for the privacy controls: any unexpected error in the
+    ignore rules or tagging is logged and the event is returned, so a bug
+    there can never silently drop error reporting.  The user and scrub steps
+    run first, so that path still returns a scrubbed event, and if one of them
+    raises the event is logged and dropped instead.
 
     :param event: Sentry event payload.
     :param hint: Sentry event hint (may contain ``exc_info``).
@@ -426,15 +429,22 @@ def sentry_event_filter(  # noqa: PLR0913 - keyword-only options bound by partia
         from ``_sensitive_keys``.  Defaults to the PII-off set.
     :returns: The (possibly tagged) event, or ``None`` to drop it.
     """
+    # The privacy controls run before anything else can raise: the fail-open
+    # handler below returns this same dict, and a privacy control must not fail
+    # open, so a failure here drops the event.  The user goes first because
+    # dropping it cannot fail, while the scrubs walk the whole event.
     try:
-        # The privacy controls run before anything else can raise: the
-        # fail-open handler below returns this same dict, and a privacy control
-        # must not fail open.  The user goes first because dropping it cannot
-        # fail, while the scrubs walk the whole event.
         if user_hash_key:
             _apply_hashed_user_or_none(event, user_hash_key)
         _scrub_sensitive_keys(event, sensitive_keys)
         _scrub_pg_details(event)
+    except Exception:
+        logger.warning(
+            "ol_openedx_sentry: could not scrub the event; dropping it",
+            exc_info=True,
+        )
+        return None
+    try:
         exception_info = hint.get("exc_info")
         exception_value: object = ""
         if exception_info:

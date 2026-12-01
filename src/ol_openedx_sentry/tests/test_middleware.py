@@ -209,10 +209,9 @@ class TestIdentityNeverSurvives:
         middleware.SentryUserHashMiddleware(view)(RequestFactory().get("/courses/"))
         assert "user" not in results[0]
 
-    def test_scrub_failure_still_loses_the_sdk_user(self, mocker):
+    def test_scrub_failure_drops_the_event(self, mocker):
         mocker.patch.object(sentry, "_scrub_pg_details", side_effect=RuntimeError)
-        event = HASHING_FILTER({"user": dict(SDK_USER)}, {})
-        assert "user" not in event
+        assert HASHING_FILTER({"user": dict(SDK_USER)}, {}) is None
 
     def test_span_hook_drops_the_user_attributes(self):
         span = SPAN_HOOK(
