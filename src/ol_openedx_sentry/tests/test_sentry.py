@@ -484,6 +484,21 @@ class TestPluginSettings:
         assert "password" in sensitive_keys
         assert "ip_address" not in sensitive_keys
 
+    @pytest.mark.parametrize("token", ["false", "true", 1, None])
+    def test_non_bool_send_default_pii_leaves_pii_off(self, mocker, caplog, token):
+        init = mocker.patch.object(sentry.sentry_sdk, "init")
+        app_settings = types.SimpleNamespace(
+            ENV_TOKENS={
+                "SENTRY_DSN": "https://example.invalid/1",
+                "SENTRY_SEND_DEFAULT_PII": token,
+            }
+        )
+        sentry.plugin_settings(app_settings)
+        kwargs = init.call_args.kwargs
+        assert kwargs["data_collection"]["user_info"] is False
+        assert "ip_address" in kwargs["before_send"].keywords["sensitive_keys"]
+        assert "SENTRY_SEND_DEFAULT_PII must be a boolean" in caplog.text
+
     def test_request_bodies_opt_in(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")
         app_settings = types.SimpleNamespace(

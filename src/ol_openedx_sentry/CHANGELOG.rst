@@ -35,6 +35,9 @@ Changed
   filters some of them differently (headers by substring, Celery arguments
   omitted rather than ``[Filtered]``), and its own defaults collect all of
   them. With it on, SQL query parameters now appear in query breadcrumbs.
+* ``SENTRY_SEND_DEFAULT_PII`` must be a boolean. Any other value is logged
+  and leaves PII off. Previously any truthy value, including a quoted
+  ``"false"``, turned PII on.
 * Values under secret-like keys (``password``, ``token``, ``api_key``,
   ``session`` and the rest of sentry-sdk 2's default denylist) are replaced
   with ``[Filtered]`` again, with PII on or off. sentry-sdk 3 removed the

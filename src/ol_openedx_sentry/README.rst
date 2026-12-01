@@ -98,7 +98,9 @@ never initialized.
        defaults, except that only incoming request bodies are collected, so
        GraphQL response bodies are not sent. Those defaults attach SQL query
        parameters to query breadcrumbs, which sentry-sdk 2 did not do.
-       Secret-like keys are filtered either way; see the behavior notes.
+       Secret-like keys are filtered either way; see the behavior notes. Only
+       a boolean is honored: any other value, including the string
+       ``"false"``, is logged and leaves PII off.
    * - ``SENTRY_USER_HASH_KEY``
      - unset
      - Secret key for the hashed user id. When set, the plugin appends

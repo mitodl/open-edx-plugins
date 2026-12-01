@@ -545,6 +545,23 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
     }
 
 
+def _coerce_send_default_pii(value: Any) -> bool:
+    """Map a ``SENTRY_SEND_DEFAULT_PII`` token to a bool, failing closed.
+
+    Only a real boolean is honored.  ``bool("false")`` is ``True``, so a quoted
+    YAML value would otherwise turn PII on; anything that is not a bool is
+    logged and treated as ``False``.
+    """
+    if isinstance(value, bool):
+        return value
+    logger.warning(
+        "ol_openedx_sentry: SENTRY_SEND_DEFAULT_PII must be a boolean, got %r; "
+        "leaving PII off",
+        value,
+    )
+    return False
+
+
 def _load_env_tokens(app_settings) -> dict[str, Any]:
     """Return the ``ENV_TOKENS`` mapping, or an empty dict when absent."""
     return getattr(app_settings, "ENV_TOKENS", {})
@@ -571,7 +588,9 @@ def plugin_settings(app_settings):
         _compile_patterns(env_tokens.get("SENTRY_IGNORED_EXCEPTION_MESSAGES", []))
     )
     log_event_level = _coerce_log_event_level(env_tokens.get("SENTRY_LOG_EVENT_LEVEL"))
-    send_default_pii = bool(env_tokens.get("SENTRY_SEND_DEFAULT_PII", False))
+    send_default_pii = _coerce_send_default_pii(
+        env_tokens.get("SENTRY_SEND_DEFAULT_PII", False)
+    )
     sensitive_keys = _sensitive_keys(send_default_pii=send_default_pii)
 
     user_hash_token = env_tokens.get("SENTRY_USER_HASH_KEY")
