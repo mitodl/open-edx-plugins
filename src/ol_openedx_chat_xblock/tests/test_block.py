@@ -46,12 +46,14 @@ from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 class OLChatXBlockTest(ModuleStoreTestCase):
     """Test cases for OLChatXBlock."""
 
+    BLOCK_ID = "test123"
+
     def setUp(self):
         """Set up test fixtures."""
         self.runtime = Mock()
         self.runtime.service.return_value = None
         usage_key = UsageKey.from_string(
-            "block-v1:TestOrg+TestCourse+2024+type@yourxblock+block@test123"
+            f"block-v1:TestOrg+TestCourse+2024+type@yourxblock+block@{self.BLOCK_ID}"
         )
 
         self.scope_ids = ScopeIds(
@@ -236,52 +238,17 @@ class OLChatXBlockTest(ModuleStoreTestCase):
         if is_tutor_xblock:
             assert call_args[1]["json"]["problem_set_title"] == "Problem Set 1"
 
-    @patch("ol_openedx_chat_xblock.block.requests.post")
-    @patch.object(OLChatXBlock, "get_chat_cookie_values")
-    def test_ol_chat_different_block_id_resets_session(
-        self, mock_get_cookies, mock_post
-    ):
-        """Test that different block_id resets the session."""
-        request_mock = Mock()
-        request_mock.json = {"message": "Hello AI"}
-
-        # Mock the cookie parsing method to return different block_id to trigger reset
-        mock_get_cookies.return_value = ("old_thread_id", "different_block_id", None)
-
-        # Mock response
-        mock_response = Mock()
-        mock_response.content = b'{"response": "Hello human"}'
-        mock_response.cookies = Mock()
-        mock_response.cookies.get.return_value = "new_thread_id"
-        mock_response.raise_for_status.return_value = None
-        mock_post.return_value = mock_response
-
-        self.xblock.ol_chat(request_mock)
-
-        # Verify that session was reset (no thread cookie sent)
-        call_args = mock_post.call_args
-        assert COOKIE_NAME_SYLLABUS_ANON not in call_args[1]["cookies"]
-
-    def _chat_request(self, body, chat_cookies):
-        """Build a request carrying the given chat_xblock_cookies values."""
+    @staticmethod
+    def _chat_request(body, chat_cookies=None):
+        """Build a request; chat_cookies=None is a browser with no chat cookie."""
         request_mock = Mock()
         request_mock.json = body
-        request_mock.cookies = Mock()
-        request_mock.cookies.get.side_effect = lambda key, default=None: {
-            COOKIE_NAME_CHAT_XBLOCK: json.dumps(chat_cookies),
-        }.get(key, default)
+        request_mock.cookies = (
+            {}
+            if chat_cookies is None
+            else {COOKIE_NAME_CHAT_XBLOCK: json.dumps(chat_cookies)}
+        )
         return request_mock
-
-    @staticmethod
-    def _learn_ai_response(cookies):
-        """Build a successful learn-ai response that sets the given cookies."""
-        mock_response = Mock()
-        mock_response.content = b'{"response": "Hello human"}'
-        mock_response.cookies = {
-            name: value for name, value in cookies.items() if value is not None
-        }
-        mock_response.raise_for_status.return_value = None
-        return mock_response
 
     @staticmethod
     def _stored_chat_cookies(response):
@@ -295,110 +262,67 @@ class OLChatXBlockTest(ModuleStoreTestCase):
         return json.loads(next_request.cookies[COOKIE_NAME_CHAT_XBLOCK])
 
     @data(
-        # (sent key, key learn-ai returns, key stored for the next request)
-        ("key_1", "key_1", "key_1"),  # continuing: learn-ai echoes the key
-        (None, "key_2", "key_2"),  # first message: learn-ai issues a key
-        ("key_1", None, "key_1"),  # no key in the response: keep ours
+        # (chat cookie in, key learn-ai returns, cookies sent, key stored)
+        (  # continuing: learn-ai echoes the key
+            {
+                CHAT_XBLOCK_THREAD_ID: "thread_1",
+                CHAT_XBLOCK_BLOCK_ID: BLOCK_ID,
+                CHAT_XBLOCK_SESSION_KEY: "key_1",
+            },
+            "key_1",
+            {COOKIE_NAME_SYLLABUS_ANON: "thread_1", COOKIE_NAME_AI_SESSION: "key_1"},
+            "key_1",
+        ),
+        (  # cookie from before this version, no key yet: learn-ai issues one
+            {CHAT_XBLOCK_THREAD_ID: "thread_1", CHAT_XBLOCK_BLOCK_ID: BLOCK_ID},
+            "key_2",
+            {COOKIE_NAME_SYLLABUS_ANON: "thread_1"},
+            "key_2",
+        ),
+        (  # no key in the response: keep ours
+            {
+                CHAT_XBLOCK_THREAD_ID: "thread_1",
+                CHAT_XBLOCK_BLOCK_ID: BLOCK_ID,
+                CHAT_XBLOCK_SESSION_KEY: "key_1",
+            },
+            None,
+            {COOKIE_NAME_SYLLABUS_ANON: "thread_1", COOKIE_NAME_AI_SESSION: "key_1"},
+            "key_1",
+        ),
+        (None, "key_1", {}, "key_1"),  # new browser: send nothing, keep the new key
+        (  # other block: the thread resets, the key is kept
+            {
+                CHAT_XBLOCK_THREAD_ID: "thread_1",
+                CHAT_XBLOCK_BLOCK_ID: "other_block",
+                CHAT_XBLOCK_SESSION_KEY: "key_1",
+            },
+            "key_1",
+            {COOKIE_NAME_AI_SESSION: "key_1"},
+            "key_1",
+        ),
     )
     @unpack
     @patch("ol_openedx_chat_xblock.block.requests.post")
-    def test_ol_chat_forwards_and_stores_session_key(
-        self, sent_key, returned_key, stored_key, mock_post
+    def test_ol_chat_session_cookies(
+        self, chat_cookies, returned_key, expected_sent, stored_key, mock_post
     ):
-        """The session key goes to learn-ai and the returned one is kept."""
-        block_id = self.xblock.usage_key.block_id
-        request_mock = self._chat_request(
-            {"message": "Hello AI"},
-            {
-                CHAT_XBLOCK_THREAD_ID: "thread_1",
-                CHAT_XBLOCK_BLOCK_ID: block_id,
-                CHAT_XBLOCK_SESSION_KEY: sent_key,
-            },
-        )
-        mock_post.return_value = self._learn_ai_response(
-            {
-                COOKIE_NAME_SYLLABUS_ANON: "thread_1",
-                COOKIE_NAME_AI_SESSION: returned_key,
-            }
-        )
+        """The thread and key go to learn-ai, and what it returns is stored."""
+        request_mock = self._chat_request({"message": "Hello AI"}, chat_cookies)
+        mock_response = Mock()
+        mock_response.content = b'{"response": "Hello human"}'
+        mock_response.cookies = {COOKIE_NAME_SYLLABUS_ANON: "thread_2"}
+        if returned_key:
+            mock_response.cookies[COOKIE_NAME_AI_SESSION] = returned_key
+        mock_post.return_value = mock_response
 
         response = self.xblock.ol_chat(request_mock)
 
-        sent_cookies = mock_post.call_args[1]["cookies"]
-        assert sent_cookies.get(COOKIE_NAME_AI_SESSION) == sent_key
-        assert sent_cookies[COOKIE_NAME_SYLLABUS_ANON] == "thread_1"
+        assert mock_post.call_args[1]["cookies"] == expected_sent
         assert self._stored_chat_cookies(response) == {
-            CHAT_XBLOCK_THREAD_ID: "thread_1",
-            CHAT_XBLOCK_BLOCK_ID: block_id,
+            CHAT_XBLOCK_THREAD_ID: "thread_2",
+            CHAT_XBLOCK_BLOCK_ID: self.BLOCK_ID,
             CHAT_XBLOCK_SESSION_KEY: stored_key,
         }
-
-    @patch("ol_openedx_chat_xblock.block.requests.post")
-    def test_ol_chat_first_request_sends_no_cookies(self, mock_post):
-        """With no chat cookie yet, nothing is sent and the issued key is kept."""
-        request_mock = Mock()
-        request_mock.json = {"message": "Hello AI"}
-        request_mock.cookies = {}
-        mock_post.return_value = self._learn_ai_response(
-            {
-                COOKIE_NAME_SYLLABUS_ANON: "thread_1",
-                COOKIE_NAME_AI_SESSION: "key_1",
-            }
-        )
-
-        response = self.xblock.ol_chat(request_mock)
-
-        assert mock_post.call_args[1]["cookies"] == {}
-        assert self._stored_chat_cookies(response)[CHAT_XBLOCK_SESSION_KEY] == "key_1"
-
-    @patch("ol_openedx_chat_xblock.block.requests.post")
-    def test_ol_chat_different_block_keeps_session_key(self, mock_post):
-        """A new block resets the thread but keeps the browser's session key."""
-        request_mock = self._chat_request(
-            {"message": "Hello AI"},
-            {
-                CHAT_XBLOCK_THREAD_ID: "old_thread",
-                CHAT_XBLOCK_BLOCK_ID: "different_block_id",
-                CHAT_XBLOCK_SESSION_KEY: "key_1",
-            },
-        )
-        mock_post.return_value = self._learn_ai_response(
-            {
-                COOKIE_NAME_SYLLABUS_ANON: "new_thread",
-                COOKIE_NAME_AI_SESSION: "key_1",
-            }
-        )
-
-        response = self.xblock.ol_chat(request_mock)
-
-        assert mock_post.call_args[1]["cookies"] == {COOKIE_NAME_AI_SESSION: "key_1"}
-        assert self._stored_chat_cookies(response) == {
-            CHAT_XBLOCK_THREAD_ID: "new_thread",
-            CHAT_XBLOCK_BLOCK_ID: self.xblock.usage_key.block_id,
-            CHAT_XBLOCK_SESSION_KEY: "key_1",
-        }
-
-    @data("key_1", None)
-    @patch("ol_openedx_chat_xblock.block.requests.post")
-    def test_ol_chat_rate_forwards_session_key(self, session_key, mock_post):
-        """Ratings send the thread cookie and, when there is one, the key."""
-        self.xblock.is_tutor_xblock = True
-        request_mock = self._chat_request(
-            {"rating": "like"},
-            {
-                CHAT_XBLOCK_THREAD_ID: "thread_1",
-                CHAT_XBLOCK_BLOCK_ID: self.xblock.usage_key.block_id,
-                CHAT_XBLOCK_SESSION_KEY: session_key,
-            },
-        )
-        mock_post.return_value = self._learn_ai_response({})
-
-        self.xblock.ol_chat_rate(request_mock, "thread/thread_1/checkpoint/456/")
-
-        expected = {COOKIE_NAME_TUTOR_ANON: "thread_1"}
-        if session_key:
-            expected[COOKIE_NAME_AI_SESSION] = session_key
-        assert mock_post.call_args[1]["cookies"] == expected
 
     @data(
         (
@@ -418,16 +342,11 @@ class OLChatXBlockTest(ModuleStoreTestCase):
         self, exception, expected_status, expected_message, mock_post
     ):
         """Test ol_chat with various exceptions."""
-        request_mock = Mock()
         test_cookies = {
             CHAT_XBLOCK_THREAD_ID: "test_thread_id",
             CHAT_XBLOCK_BLOCK_ID: "different_block_id",
         }
-        request_mock.json = {"message": "Hello AI"}
-        request_mock.cookies = Mock()
-        request_mock.cookies.get.side_effect = lambda key, default=None: {
-            COOKIE_NAME_CHAT_XBLOCK: json.dumps(test_cookies),
-        }.get(key, default)
+        request_mock = self._chat_request({"message": "Hello AI"}, test_cookies)
 
         mock_post.side_effect = exception
 
@@ -892,6 +811,7 @@ class OLChatXBlockTest(ModuleStoreTestCase):
             None,
             api_status.HTTP_200_OK,
             b'{"status": "success"}',
+            False,
         ),
         (
             {"rating": "dislike"},
@@ -899,6 +819,7 @@ class OLChatXBlockTest(ModuleStoreTestCase):
             None,
             api_status.HTTP_200_OK,
             b'{"status": "success"}',
+            True,
         ),
         (
             {"rating": "like"},
@@ -906,6 +827,7 @@ class OLChatXBlockTest(ModuleStoreTestCase):
             None,
             api_status.HTTP_400_BAD_REQUEST,
             b"Invalid URL. Couldn't extract Thread ID and Checkpoint ID.",
+            False,
         ),
         (
             None,
@@ -913,6 +835,7 @@ class OLChatXBlockTest(ModuleStoreTestCase):
             ValueError("Invalid JSON"),
             api_status.HTTP_400_BAD_REQUEST,
             b"Invalid request body. Expected JSON.",
+            False,
         ),
     )
     @unpack
@@ -924,25 +847,19 @@ class OLChatXBlockTest(ModuleStoreTestCase):
         json_exception,
         expected_status,
         expected_content,
+        is_tutor_xblock,
         mock_post,
     ):
         """Test ol_chat_rate with various scenarios."""
-        request_mock = Mock()
-
-        if json_exception:
-            type(request_mock).json = PropertyMock(side_effect=json_exception)
-        else:
-            request_mock.json = request_json
-
-        # Add proper cookie mocking for all scenarios
+        self.xblock.is_tutor_xblock = is_tutor_xblock
         test_cookies = {
             CHAT_XBLOCK_THREAD_ID: "test_thread_id",
-            CHAT_XBLOCK_BLOCK_ID: self.xblock.usage_key.block_id,
+            CHAT_XBLOCK_BLOCK_ID: self.BLOCK_ID,
+            CHAT_XBLOCK_SESSION_KEY: "key_1",
         }
-        request_mock.cookies = Mock()
-        request_mock.cookies.get.side_effect = lambda key, default=None: {
-            COOKIE_NAME_CHAT_XBLOCK: json.dumps(test_cookies),
-        }.get(key, default)
+        request_mock = self._chat_request(request_json, test_cookies)
+        if json_exception:
+            type(request_mock).json = PropertyMock(side_effect=json_exception)
 
         if expected_status == api_status.HTTP_200_OK:
             mock_response = Mock()
@@ -959,6 +876,13 @@ class OLChatXBlockTest(ModuleStoreTestCase):
             mock_post.assert_called_once()
             call_args = mock_post.call_args
             assert call_args[1]["json"]["rating"] == request_json["rating"]
+            thread_cookie = (
+                COOKIE_NAME_TUTOR_ANON if is_tutor_xblock else COOKIE_NAME_SYLLABUS_ANON
+            )
+            assert call_args[1]["cookies"] == {
+                thread_cookie: "test_thread_id",
+                COOKIE_NAME_AI_SESSION: "key_1",
+            }
             assert expected_content in response.body
         else:
             assert expected_content in response.body
@@ -1008,18 +932,11 @@ class OLChatXBlockTest(ModuleStoreTestCase):
         self, exception, expected_status, expected_message, mock_post
     ):
         """Test ol_chat_rate with various exceptions."""
-        request_mock = Mock()
-        request_mock.json = {"rating": "like"}
-
-        # Add proper cookie mocking
         test_cookies = {
             CHAT_XBLOCK_THREAD_ID: "test_thread_id",
-            CHAT_XBLOCK_BLOCK_ID: self.xblock.usage_key.block_id,
+            CHAT_XBLOCK_BLOCK_ID: self.BLOCK_ID,
         }
-        request_mock.cookies = Mock()
-        request_mock.cookies.get.side_effect = lambda key, default=None: {
-            COOKIE_NAME_CHAT_XBLOCK: json.dumps(test_cookies),
-        }.get(key, default)
+        request_mock = self._chat_request({"rating": "like"}, test_cookies)
 
         mock_post.side_effect = exception
 
@@ -1040,18 +957,11 @@ class OLChatXBlockTest(ModuleStoreTestCase):
         self, suffix, expected_thread, expected_checkpoint
     ):
         """Test ol_chat_rate suffix parsing with various formats."""
-        request_mock = Mock()
-        request_mock.json = {"rating": "5"}
-
-        # Mock the cookies properly with a valid JSON string
         test_cookies = {
             CHAT_XBLOCK_THREAD_ID: "test_thread_id",
-            CHAT_XBLOCK_BLOCK_ID: self.xblock.usage_key.block_id,
+            CHAT_XBLOCK_BLOCK_ID: self.BLOCK_ID,
         }
-        request_mock.cookies = Mock()
-        request_mock.cookies.get.side_effect = lambda key, default=None: {
-            COOKIE_NAME_CHAT_XBLOCK: json.dumps(test_cookies),
-        }.get(key, default)
+        request_mock = self._chat_request({"rating": "5"}, test_cookies)
 
         with patch("ol_openedx_chat_xblock.block.requests.post") as mock_post:
             if expected_thread is None:
@@ -1081,18 +991,11 @@ class OLChatXBlockTest(ModuleStoreTestCase):
     @patch("ol_openedx_chat_xblock.block.requests.post")
     def test_ol_chat_rate_tracking_events(self, mock_post, mock_emit):
         """Test that ol_chat_rate sends proper tracking events."""
-        request_mock = Mock()
-        request_mock.json = {"rating": "like"}
-
-        # Add proper cookie mocking
         test_cookies = {
             CHAT_XBLOCK_THREAD_ID: "test_thread_id",
-            CHAT_XBLOCK_BLOCK_ID: self.xblock.usage_key.block_id,
+            CHAT_XBLOCK_BLOCK_ID: self.BLOCK_ID,
         }
-        request_mock.cookies = Mock()
-        request_mock.cookies.get.side_effect = lambda key, default=None: {
-            COOKIE_NAME_CHAT_XBLOCK: json.dumps(test_cookies),
-        }.get(key, default)
+        request_mock = self._chat_request({"rating": "like"}, test_cookies)
 
         mock_response = Mock()
         mock_response.content = b'{"status": "success"}'
