@@ -109,6 +109,57 @@ class TestPluginSettingsAgainstTheSdk:
         )
         assert sentry_sdk.get_client().is_active()
 
+    @pytest.mark.usefixtures("real_init")
+    @pytest.mark.parametrize(
+        ("tokens", "expected"),
+        [
+            (
+                {},
+                {
+                    "user_info": False,
+                    "cookies": {"mode": "off"},
+                    "http_headers": {
+                        "request": {
+                            "mode": "denylist",
+                            "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+                        }
+                    },
+                    "http_bodies": ["incoming_request"],
+                    "url_query_params": {"mode": "denylist"},
+                    "graphql": {"document": False, "variables": False},
+                    "gen_ai": {"inputs": False, "outputs": False},
+                    "mcp": {"inputs": False, "outputs": False},
+                    "database_query_data": False,
+                    "queues": False,
+                    "stack_frame_variables": True,
+                    "frame_context_lines": 5,
+                },
+            ),
+            (
+                {"SENTRY_SEND_DEFAULT_PII": True},
+                {
+                    "user_info": True,
+                    "cookies": {"mode": "denylist"},
+                    "http_headers": {"request": {"mode": "denylist"}},
+                    "http_bodies": ["incoming_request"],
+                    "url_query_params": {"mode": "denylist"},
+                    "graphql": {"document": True, "variables": True},
+                    "gen_ai": {"inputs": True, "outputs": True},
+                    "mcp": {"inputs": True, "outputs": True},
+                    "database_query_data": True,
+                    "queues": True,
+                    "stack_frame_variables": True,
+                    "frame_context_lines": 5,
+                },
+            ),
+        ],
+        ids=["pii-off", "pii-on"],
+    )
+    def test_resolved_data_collection(self, tokens, expected):
+        """Pin the options the SDK resolves, SDK defaults included."""
+        _plugin_settings(**tokens)
+        assert sentry_sdk.get_client().options["data_collection"] == expected
+
     def test_info_logs_are_breadcrumbs_not_sentry_logs(self, real_init, caplog):
         # Open edX logs at INFO; the test runner's root logger is at WARNING,
         # where an INFO record would never reach the integration at all.

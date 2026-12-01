@@ -448,9 +448,6 @@ class TestPluginSettings:
         sentry.plugin_settings(app_settings)
         init.assert_called_once()
         kwargs = init.call_args.kwargs
-        assert kwargs["data_collection"] == sentry._data_collection(
-            send_default_pii=False
-        )
         assert kwargs["max_request_body_size"] == "never"
         assert kwargs["before_send_span"].keywords["drop_user"] is False
         assert (
