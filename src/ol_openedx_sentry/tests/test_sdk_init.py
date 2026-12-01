@@ -239,6 +239,7 @@ class TestSecretsAreScrubbed:
         with sentry_sdk.isolation_scope() as scope:
             scope.set_extra("api_key", SECRET)
             scope.set_extra("X-Api-Key", SECRET)
+            scope.set_extra("x_forwarded_for", SECRET)
             sentry_sdk.add_breadcrumb(
                 message="calling the provider",
                 data={"token": SECRET, "request": {"password": SECRET}},
@@ -268,6 +269,7 @@ class TestSecretsAreScrubbed:
     def test_extra_and_breadcrumb_data_are_filtered(self, event):
         assert event["extra"]["api_key"] == FILTERED
         assert event["extra"]["X-Api-Key"] == FILTERED
+        assert event["extra"]["x_forwarded_for"] == FILTERED
         (crumb,) = [
             c
             for c in event["breadcrumbs"]["values"]

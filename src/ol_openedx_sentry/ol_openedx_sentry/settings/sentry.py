@@ -233,9 +233,12 @@ def _scrub_node(node: Any) -> Any:
 # locals.  sentry-sdk 3 removed it (MIGRATION_GUIDE.md, "The event_scrubber
 # option and the sentry_sdk.scrubber module ... were removed"), so without
 # this a frame local, extra or breadcrumb field named e.g. ``password`` or
-# ``token`` is sent in clear text.  The lists are 2.x's DEFAULT_DENYLIST and,
-# when SENTRY_SEND_DEFAULT_PII is off, DEFAULT_PII_DENYLIST, compared the way
-# 2.x compared them: lowercased, with "-" read as "_", whole key only.
+# ``token`` is sent in clear text.  The lists are sentry-sdk 2.70's
+# DEFAULT_DENYLIST (the version main locked before this upgrade) and, when
+# SENTRY_SEND_DEFAULT_PII is off, DEFAULT_PII_DENYLIST.  2.70 still listed
+# x_forwarded_for in the first, so it is filtered with PII on too; 2.77 moved
+# it to the PII list only.  Keys are compared the way 2.77 compares them:
+# lowercased, with "-" read as "_", whole key only.
 _SENSITIVE_KEYS = frozenset(
     key.lower().replace("-", "_")
     for key in (
@@ -254,6 +257,7 @@ _SENSITIVE_KEYS = frozenset(
         "csrftoken",
         "sessionid",
         "x_csrftoken",
+        "x_forwarded_for",
         "set_cookie",
         "cookie",
         "authorization",

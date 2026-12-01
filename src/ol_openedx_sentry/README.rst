@@ -169,9 +169,10 @@ keys anywhere in the event, nested values included, and in
 sentry-sdk 3. Names are matched whole, as in
 sentry-sdk 2. The plugin does not use ``data_collection``'s
 ``stack_frame_variables`` denylist because it matches any part of a name and
-includes ``key``, which would hide ``course_key`` and ``usage_key``. With
-``SENTRY_SEND_DEFAULT_PII`` off, ``ip_address``, ``remote_addr``,
-``x_forwarded_for`` and ``x_real_ip`` are filtered too, as in sentry-sdk 2.
+includes ``key``, which would hide ``course_key`` and ``usage_key``.
+``x_forwarded_for`` is filtered in both modes, as in sentry-sdk 2.70. With
+``SENTRY_SEND_DEFAULT_PII`` off, ``ip_address``, ``remote_addr`` and
+``x_real_ip`` are filtered too, as in sentry-sdk 2.
 
 **LoggingIntegration is configured explicitly with ``event_level=None``.** By
 default the Sentry SDK promotes ``ERROR``-and-above log records into standalone
