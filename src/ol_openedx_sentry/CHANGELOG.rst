@@ -23,8 +23,9 @@ Changed
 =======
 
 * Require ``sentry-sdk>=3.0.2,<4``. The next major release is excluded until
-  this plugin is checked against it, because 3.0.0 broke ``sentry_sdk.init``
-  at settings load.
+  this plugin is checked against it, because 3.0 removed ``send_default_pii``,
+  so the plugin's ``sentry_sdk.init`` call raised ``TypeError`` at settings
+  load.
 * ``SENTRY_SEND_DEFAULT_PII`` now sets the SDK's ``data_collection`` option,
   which replaced ``send_default_pii`` in sentry-sdk 3. With it off, events
   carry the same data as under sentry-sdk 2: no user or client IP, no
