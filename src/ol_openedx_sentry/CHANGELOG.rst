@@ -34,7 +34,10 @@ Changed
   GraphQL documents and variables, and LLM inputs and outputs. sentry-sdk 3
   filters some of them differently (headers by substring, Celery arguments
   omitted rather than ``[Filtered]``), and its own defaults collect all of
-  them. With it on, SQL query parameters now appear in query breadcrumbs.
+  them. Database query parameters are withheld with it on too, because
+  sentry-sdk 3 would put SQL parameters in query breadcrumbs, which
+  sentry-sdk 2 did not. That also stops the Redis and pymongo arguments
+  sentry-sdk 2 sent with PII on.
 * ``SENTRY_SEND_DEFAULT_PII`` must be a boolean. Any other value is logged
   and leaves PII off. Previously any truthy value, including a quoted
   ``"false"``, turned PII on.

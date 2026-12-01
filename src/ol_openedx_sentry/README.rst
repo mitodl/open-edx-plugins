@@ -96,8 +96,10 @@ never initialized.
        other database integrations), Celery task arguments, GraphQL documents
        and variables, and LLM prompts and responses. On, it uses the SDK's
        defaults, except that only incoming request bodies are collected, so
-       GraphQL response bodies are not sent. Those defaults attach SQL query
-       parameters to query breadcrumbs, which sentry-sdk 2 did not do.
+       GraphQL response bodies are not sent, and database query parameters
+       are still withheld. sentry-sdk 3 would otherwise put SQL parameters in
+       query breadcrumbs, which sentry-sdk 2 did not do; Redis and pymongo
+       arguments, which sentry-sdk 2 sent with PII on, are withheld too.
        Secret-like keys are filtered either way; see the behavior notes. Only
        a boolean is honored: any other value, including the string
        ``"false"``, is logged and leaves PII off.

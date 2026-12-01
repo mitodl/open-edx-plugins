@@ -479,7 +479,10 @@ class TestPluginSettings:
         )
         sentry.plugin_settings(app_settings)
         kwargs = init.call_args.kwargs
-        assert kwargs["data_collection"] == {"http_bodies": ["incoming_request"]}
+        assert kwargs["data_collection"] == {
+            "http_bodies": ["incoming_request"],
+            "database_query_data": False,
+        }
         sensitive_keys = kwargs["before_send"].keywords["sensitive_keys"]
         assert "password" in sensitive_keys
         assert "ip_address" not in sensitive_keys

@@ -16,6 +16,8 @@ from wsgiref.util import setup_testing_defaults
 import pytest
 import sentry_sdk
 from django.core.handlers.wsgi import WSGIHandler
+from django.db import connection
+from django.db.backends.utils import CursorWrapper
 from ol_openedx_sentry.settings import sentry
 from sentry_sdk.integrations.django import DjangoIntegration
 
@@ -146,7 +148,7 @@ class TestPluginSettingsAgainstTheSdk:
                     "graphql": {"document": True, "variables": True},
                     "gen_ai": {"inputs": True, "outputs": True},
                     "mcp": {"inputs": True, "outputs": True},
-                    "database_query_data": True,
+                    "database_query_data": False,
                     "queues": True,
                     "stack_frame_variables": True,
                     "frame_context_lines": 5,
@@ -334,3 +336,35 @@ def test_span_hook_failure_does_not_send_the_original_span(real_init, mocker):
         if span["name"] == "call the provider"
     ]
     assert SECRET not in json.dumps(span)
+
+
+class _NoDatabaseCursor:
+    """A DB-API cursor that runs nothing, so no test database is needed."""
+
+    def execute(self, sql, params=None):
+        pass
+
+
+@pytest.mark.parametrize("pii", [False, True], ids=["pii-off", "pii-on"])
+def test_sql_parameters_stay_out_of_breadcrumbs(real_init, pii):
+    """sentry-sdk 3 records SQL parameters in query breadcrumbs unless told not to.
+
+    The query goes through Django's ``CursorWrapper``, which is what the SDK's
+    Django integration patches.
+    """
+    _plugin_settings(SENTRY_SEND_DEFAULT_PII=pii)
+    with sentry_sdk.isolation_scope():
+        CursorWrapper(_NoDatabaseCursor(), connection).execute(
+            "SELECT %s", [helpers.LEARNER_EMAIL]
+        )
+        sentry_sdk.capture_message("after a query")
+    sentry_sdk.flush()
+
+    (event,) = real_init.payloads("event")
+    queries = [
+        crumb
+        for crumb in event["breadcrumbs"]["values"]
+        if crumb.get("category") == "query"
+    ]
+    assert queries
+    assert helpers.LEARNER_EMAIL not in json.dumps(event)

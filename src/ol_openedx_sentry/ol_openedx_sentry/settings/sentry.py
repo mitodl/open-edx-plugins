@@ -508,9 +508,13 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
     Redis, pymongo, asyncpg, aiomysql and ClickHouse), Celery task arguments,
     GraphQL documents and variables, and LLM inputs and outputs.  With PII off,
     this withholds each of those, which is what ``send_default_pii=False``
-    withheld in 2.x.  With PII on, SQL parameters are attached to query
-    breadcrumbs, which 2.x only did under the ``record_sql_params``
-    experiment.
+    withheld in 2.x.
+
+    Database query parameters are withheld with PII on too.  sentry-sdk 3's
+    Django integration otherwise puts SQL parameters in the query breadcrumbs
+    of every event (``record_sql_queries``), which 2.x did only under the
+    ``record_sql_params`` experiment.  The same flag gates Redis and pymongo
+    arguments, which 2.x sent with PII on, so PII on no longer sends those.
 
     Request bodies stay governed by ``max_request_body_size`` alone, as in 2.x.
     Only incoming request bodies are listed, and the outgoing body types are
@@ -527,7 +531,7 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
     :param send_default_pii: The ``SENTRY_SEND_DEFAULT_PII`` token.
     :returns: A ``data_collection`` dict for ``sentry_sdk.init``.
     """
-    common = {"http_bodies": ["incoming_request"]}
+    common = {"http_bodies": ["incoming_request"], "database_query_data": False}
     if send_default_pii:
         return common
     return {
@@ -537,7 +541,6 @@ def _data_collection(*, send_default_pii: bool) -> dict[str, Any]:
         "http_headers": {
             "request": {"mode": "denylist", "terms": _IP_HEADER_DENY_TERMS}
         },
-        "database_query_data": False,
         "queues": False,
         "graphql": {"document": False, "variables": False},
         "gen_ai": {"inputs": False, "outputs": False},
