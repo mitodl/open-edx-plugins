@@ -19,7 +19,9 @@ from ol_openedx_chat_xblock.constants import (
     ASK_TIM_TITLE_SYLLABUS,
     ASK_TIM_TITLE_TUTOR,
     CHAT_XBLOCK_BLOCK_ID,
+    CHAT_XBLOCK_SESSION_KEY,
     CHAT_XBLOCK_THREAD_ID,
+    COOKIE_NAME_AI_SESSION,
     COOKIE_NAME_CHAT_XBLOCK,
     COOKIE_NAME_SYLLABUS_ANON,
     COOKIE_NAME_TUTOR_ANON,
@@ -313,9 +315,13 @@ class OLChatXBlock(XBlock, StudioEditableXBlockMixin):
             )
         return request_data
 
-    def get_thread_and_block_ids_from_cookies(self, request):
+    def get_chat_cookie_values(self, request):
         """
-        Extract the thread ID and block ID from the cookies.
+        Extract the thread ID, block ID and session key from the cookies.
+
+        The thread ID is one conversation, kept per block. The session key is
+        learn-ai's ai_odl_unique_id, which says who may continue the thread;
+        it is kept per browser.
 
         Args:
             request (Request): The incoming request object.
@@ -326,7 +332,16 @@ class OLChatXBlock(XBlock, StudioEditableXBlockMixin):
         return (
             req_chat_cookies.get(CHAT_XBLOCK_THREAD_ID, None),
             req_chat_cookies.get(CHAT_XBLOCK_BLOCK_ID, None),
+            req_chat_cookies.get(CHAT_XBLOCK_SESSION_KEY, None),
         )
+
+    def get_learn_ai_cookies(self, thread_id, session_key):
+        """Build the cookies sent to learn-ai, leaving out empty values."""
+        cookies = {
+            self.get_chat_thread_cookie_name(): thread_id,
+            COOKIE_NAME_AI_SESSION: session_key,
+        }
+        return {name: value for name, value in cookies.items() if value}
 
     def get_checkpoint_and_thread_id(self, content=None, suffix=None):
         """
@@ -430,16 +445,15 @@ class OLChatXBlock(XBlock, StudioEditableXBlockMixin):
             )
 
             # Use the cookies from the request to maintain session chat state
-            req_chat_thread_id, req_block_id = (
-                self.get_thread_and_block_ids_from_cookies(request)
+            req_chat_thread_id, req_block_id, req_session_key = (
+                self.get_chat_cookie_values(request)
             )
-            # Reset the req_chat_thread_id cookie on different blocks to avoid
-            # cross-block session issues.
-            generated_ai_chat_cookies = {
-                self.get_chat_thread_cookie_name(): req_chat_thread_id
-                if req_block_id == block_id
-                else None
-            }
+            # Reset the thread on different blocks to avoid cross-block session
+            # issues. The session key is per browser, so it is always sent.
+            generated_ai_chat_cookies = self.get_learn_ai_cookies(
+                thread_id=req_chat_thread_id if req_block_id == block_id else None,
+                session_key=req_session_key,
+            )
 
             response = requests.post(
                 self.get_xblock_chat_url(),
@@ -453,6 +467,11 @@ class OLChatXBlock(XBlock, StudioEditableXBlockMixin):
             response.raise_for_status()
             resp_ai_threads_anon = response.cookies.get(
                 self.get_chat_thread_cookie_name(), None
+            )
+            # learn-ai returns the key it accepted, or a new one on the first
+            # request. Keep the one we had if it sends none.
+            resp_session_key = (
+                response.cookies.get(COOKIE_NAME_AI_SESSION, None) or req_session_key
             )
             xblock_response = Response(response.content)
 
@@ -477,6 +496,7 @@ class OLChatXBlock(XBlock, StudioEditableXBlockMixin):
                     {
                         CHAT_XBLOCK_THREAD_ID: resp_ai_threads_anon,
                         CHAT_XBLOCK_BLOCK_ID: block_id,
+                        CHAT_XBLOCK_SESSION_KEY: resp_session_key,
                     }
                 ),
                 httponly=True,
@@ -538,11 +558,14 @@ class OLChatXBlock(XBlock, StudioEditableXBlockMixin):
                 thread_id=thread_id,
                 checkpoint_pk=checkpoint_pk,
             )
-            req_chat_thread_id, _ = self.get_thread_and_block_ids_from_cookies(request)
+            req_chat_thread_id, _, req_session_key = self.get_chat_cookie_values(
+                request
+            )
 
-            generated_ai_chat_cookies = {
-                self.get_chat_thread_cookie_name(): req_chat_thread_id
-            }
+            generated_ai_chat_cookies = self.get_learn_ai_cookies(
+                thread_id=req_chat_thread_id,
+                session_key=req_session_key,
+            )
 
             response = requests.post(
                 self.get_learn_ai_rating_url(thread_id, checkpoint_pk),
