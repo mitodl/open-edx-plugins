@@ -1,6 +1,7 @@
 """Attach a non-identifying user id to Sentry events.
 
-With ``send_default_pii`` off the SDK attaches no user at all, so Sentry cannot
+With ``SENTRY_SEND_DEFAULT_PII`` off the SDK attaches no user at all (the plugin
+sets ``data_collection`` ``user_info`` to ``False``), so Sentry cannot
 count the users an issue affects.  This restores that count without the
 identity: ``user.id`` becomes an HMAC of the user's primary key, and nothing
 else about the user is sent.
@@ -13,7 +14,7 @@ and written onto the event by ``apply_hashed_user``, which the plugin calls
 from ``before_send``.  That is the last hook to touch an event: an event
 processor would run before the SDK's own Django user processor (registered on
 the current scope, which runs after the isolation scope), and with
-``send_default_pii`` on that processor would add email and username back.
+``SENTRY_SEND_DEFAULT_PII`` on that processor would add email and username back.
 
 ``apply_hashed_user`` removes whatever user the SDK attached before it looks
 for one to hash.  An event sent outside the middleware (an outer middleware, a
@@ -62,7 +63,7 @@ def apply_hashed_user(event: dict[str, Any], key: bytes) -> dict[str, Any]:
 
     :returns: The event, with ``user`` either ``{"id": <hash>}`` or absent.
     """
-    # Drop first.  With send_default_pii on, the SDK has already filled in id,
+    # Drop first.  With SENTRY_SEND_DEFAULT_PII on, the SDK has already filled in id,
     # email, username and ip_address, and reading request.user below can raise
     # (it is lazy, and the database may be the thing that failed).
     event.pop("user", None)

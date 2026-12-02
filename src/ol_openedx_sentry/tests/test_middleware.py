@@ -11,55 +11,41 @@ import sentry_sdk
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import MiddlewareNotUsed
 from django.test import Client, RequestFactory
-from django.urls import path
 from ol_openedx_sentry.settings import sentry
 from sentry_sdk.integrations.django import DjangoIntegration
-from sentry_sdk.transport import Transport
 
 from ol_openedx_sentry import middleware
 
+from . import helpers
+from .helpers import (
+    LEARNER_EMAIL,
+    LEARNER_USERNAME,
+    USER_PK,
+    RecordingTransport,
+    learner,
+)
+
 HASH_KEY = "test-hash-key"  # pragma: allowlist secret
-USER_PK = 4217
-LEARNER_EMAIL = "learner@example.invalid"
-LEARNER_USERNAME = "learner-username"
 HASHING_FILTER = partial(sentry.sentry_event_filter, user_hash_key=HASH_KEY.encode())
-
-
-class FakeTransport(Transport):
-    """Collect outgoing events instead of sending them."""
-
-    def __init__(self):
-        super().__init__()
-        self.events = []
-
-    def capture_envelope(self, envelope):
-        self.events.extend(
-            item.payload.json for item in envelope.items if item.type == "event"
-        )
+SPAN_HOOK = partial(
+    sentry._scrub_span,  # noqa: SLF001
+    sensitive_keys=sentry._sensitive_keys(send_default_pii=True),  # noqa: SLF001
+)
 
 
 @pytest.fixture
 def sentry_transport():
     """Initialize the real SDK with PII off, and detach it afterwards."""
-    transport = FakeTransport()
+    transport = RecordingTransport()
     sentry_sdk.init(
         dsn="https://k@o0.ingest.sentry.io/0",
         transport=transport,
-        send_default_pii=False,
+        data_collection=sentry._data_collection(send_default_pii=False),  # noqa: SLF001
         default_integrations=False,
         before_send=HASHING_FILTER,
     )
     yield transport
     sentry_sdk.get_global_scope().set_client(None)
-
-
-def _learner():
-    return types.SimpleNamespace(
-        pk=USER_PK,
-        is_authenticated=True,
-        email=LEARNER_EMAIL,
-        username=LEARNER_USERNAME,
-    )
 
 
 def _capture_in_view(user):
@@ -70,14 +56,6 @@ def _capture_in_view(user):
         sentry_sdk.capture_exception(RuntimeError("boom"))
 
     return view
-
-
-def _failing_view(request):
-    request.user = _learner()
-    raise RuntimeError("boom")  # noqa: EM101
-
-
-urlpatterns = [path("fails/", _failing_view)]
 
 
 class TestHashUserId:
@@ -110,7 +88,7 @@ class TestSentryUserHashMiddleware:
 
     def test_event_carries_only_the_hashed_id(self, settings, sentry_transport):
         settings.OL_OPENEDX_SENTRY_USER_HASH_KEY = HASH_KEY
-        handler = middleware.SentryUserHashMiddleware(_capture_in_view(_learner()))
+        handler = middleware.SentryUserHashMiddleware(_capture_in_view(learner()))
         handler(RequestFactory().get("/courses/"))
         sentry_sdk.flush()
 
@@ -124,9 +102,9 @@ class TestSentryUserHashMiddleware:
         assert str(USER_PK) not in json.dumps(event["user"])
 
     def test_identity_set_by_the_sdk_is_replaced(self, settings, sentry_transport):
-        """With send_default_pii on, the SDK fills the user in before we run."""
+        """With SENTRY_SEND_DEFAULT_PII on, the SDK fills the user in first."""
         settings.OL_OPENEDX_SENTRY_USER_HASH_KEY = HASH_KEY
-        handler = middleware.SentryUserHashMiddleware(_capture_in_view(_learner()))
+        handler = middleware.SentryUserHashMiddleware(_capture_in_view(learner()))
         with sentry_sdk.isolation_scope() as scope:
             scope.add_event_processor(
                 lambda event, _hint: {
@@ -155,7 +133,7 @@ class TestSentryUserHashMiddleware:
         settings.OL_OPENEDX_SENTRY_USER_HASH_KEY = HASH_KEY
         handler = middleware.SentryUserHashMiddleware(lambda _request: None)
         request = RequestFactory().get("/courses/")
-        request.user = _learner()
+        request.user = learner()
         handler(request)
         sentry_sdk.capture_exception(RuntimeError("after the request"))
         sentry_sdk.flush()
@@ -231,18 +209,62 @@ class TestIdentityNeverSurvives:
         middleware.SentryUserHashMiddleware(view)(RequestFactory().get("/courses/"))
         assert "user" not in results[0]
 
-    def test_scrub_failure_still_loses_the_sdk_user(self, mocker):
+    def test_scrub_failure_drops_the_event(self, mocker):
         mocker.patch.object(sentry, "_scrub_pg_details", side_effect=RuntimeError)
-        event = HASHING_FILTER({"user": dict(SDK_USER)}, {})
-        assert "user" not in event
+        assert HASHING_FILTER({"user": dict(SDK_USER)}, {}) is None
 
-    def test_transaction_hook_drops_the_user(self):
-        event = sentry._hashed_user_only(  # noqa: SLF001
-            {"type": "transaction", "user": dict(SDK_USER)},
+    def test_span_hook_drops_the_user_attributes(self):
+        span = SPAN_HOOK(
+            {
+                "name": "GET /courses/",
+                "attributes": {
+                    "user.id": str(USER_PK),
+                    "user.email": LEARNER_EMAIL,
+                    "user.name": LEARNER_USERNAME,
+                    "user.ip_address": "192.0.2.1",
+                    "http.request.method": "GET",
+                },
+            },
             {},
-            user_hash_key=HASH_KEY.encode(),
+            drop_user=True,
         )
-        assert "user" not in event
+        assert span["attributes"] == {"http.request.method": "GET"}
+
+    def test_span_hook_keeps_the_user_without_a_key(self):
+        span = SPAN_HOOK(
+            {"name": "GET /courses/", "attributes": {"user.id": str(USER_PK)}},
+            {},
+            drop_user=False,
+        )
+        assert span["attributes"] == {"user.id": str(USER_PK)}
+
+    @pytest.mark.parametrize("drop_user", [False, True])
+    def test_span_hook_filters_secret_attributes(self, drop_user):
+        span = SPAN_HOOK(
+            {
+                "name": "POST /oauth2/",
+                "attributes": {"token": "abc", "http.request.method": "POST"},
+            },
+            {},
+            drop_user=drop_user,
+        )
+        assert span["attributes"] == {
+            "token": "[Filtered]",
+            "http.request.method": "POST",
+        }
+
+    def test_span_hook_fails_closed(self, mocker):
+        mocker.patch.object(sentry, "_scrub_sensitive_keys", side_effect=RuntimeError)
+        span = SPAN_HOOK(
+            {"name": "POST /oauth2/", "attributes": {"token": "abc"}},
+            {},
+            drop_user=False,
+        )
+        assert span == {"name": "POST /oauth2/", "attributes": {}}
+
+    def test_span_hook_tolerates_a_span_without_attributes(self):
+        span = SPAN_HOOK({"name": "GET /courses/"}, {}, drop_user=True)
+        assert span["attributes"] == {}
 
 
 class TestWithDjangoIntegration:
@@ -250,13 +272,13 @@ class TestWithDjangoIntegration:
 
     def test_unhandled_view_error_carries_only_the_hashed_id(self, settings):
         settings.OL_OPENEDX_SENTRY_USER_HASH_KEY = HASH_KEY
-        settings.ROOT_URLCONF = __name__
+        settings.ROOT_URLCONF = helpers.__name__
         settings.MIDDLEWARE = [sentry.USER_HASH_MIDDLEWARE]
-        transport = FakeTransport()
+        transport = RecordingTransport()
         sentry_sdk.init(
             dsn="https://k@o0.ingest.sentry.io/0",
             transport=transport,
-            send_default_pii=True,
+            data_collection=sentry._data_collection(send_default_pii=True),  # noqa: SLF001
             default_integrations=False,
             before_send=HASHING_FILTER,
             integrations=[DjangoIntegration()],
@@ -308,10 +330,7 @@ class TestPluginSettingsUserHash:
         sentry.plugin_settings(app_settings)
         kwargs = init.call_args.kwargs
         assert kwargs["before_send"].keywords["user_hash_key"] == HASH_KEY.encode()
-        assert (
-            kwargs["before_send_transaction"].keywords["user_hash_key"]
-            == HASH_KEY.encode()
-        )
+        assert kwargs["before_send_span"].keywords["drop_user"] is True
 
     def test_all_digit_key_loaded_as_int(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")
@@ -337,4 +356,4 @@ class TestPluginSettingsUserHash:
         assert app_settings.MIDDLEWARE == []
         kwargs = init.call_args.kwargs
         assert kwargs["before_send"].keywords["user_hash_key"] is None
-        assert kwargs["before_send_transaction"] is None
+        assert kwargs["before_send_span"].keywords["drop_user"] is False

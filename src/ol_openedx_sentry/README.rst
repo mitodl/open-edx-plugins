@@ -77,16 +77,32 @@ never initialized.
      - ``"never"``
      - Maps to the SDK's ``max_request_body_size`` (``"never"``, ``"small"``,
        ``"medium"``, ``"always"``). Request bodies are *not* gated on
-       ``SENTRY_SEND_DEFAULT_PII`` -- the SDK sets ``request.data``
-       unconditionally and this is the only control -- so it defaults to
-       ``"never"``. ``"small"`` still admits 1,000-byte bodies, which is
+       ``SENTRY_SEND_DEFAULT_PII`` -- the plugin always lists incoming request
+       bodies in ``data_collection`` and this is the only control -- so it
+       defaults to ``"never"``. ``"small"`` still admits 1,000-byte bodies, which is
        enough for a graded xblock submission; operators opt in per
        deployment.
    * - ``SENTRY_SEND_DEFAULT_PII``
      - ``False``
      - When ``True``, attaches identifying data (user id, username, client IP)
        to events. Off by default for FERPA/privacy reasons; operators opt in
-       per deployment.
+       per deployment. sentry-sdk 3 has no ``send_default_pii`` option, so the
+       plugin translates this into the SDK's ``data_collection`` setting. Off,
+       it withholds what ``send_default_pii=False`` withheld in sentry-sdk 2:
+       user identity and client IP, cookies, the proxy headers that carry the
+       client IP (any name containing ``forwarded``, ``-ip``, ``remote-``,
+       ``via`` or ``-user``, which covers ``X-Forwarded-For``, ``X-Real-IP``
+       and ``Fastly-Client-IP``), database query parameters (SQL, Redis and
+       other database integrations), Celery task arguments, GraphQL documents
+       and variables, and LLM prompts and responses. On, it uses the SDK's
+       defaults, except that only incoming request bodies are collected, so
+       GraphQL response bodies are not sent, and database query parameters
+       are still withheld. sentry-sdk 3 would otherwise put SQL parameters in
+       query breadcrumbs, which sentry-sdk 2 did not do; Redis and pymongo
+       arguments, which sentry-sdk 2 sent with PII on, are withheld too.
+       Secret-like keys are filtered either way; see the behavior notes. Only
+       a boolean is honored: any other value, including the string
+       ``"false"``, is logged and leaves PII off.
    * - ``SENTRY_USER_HASH_KEY``
      - unset
      - Secret key for the hashed user id. When set, the plugin appends
@@ -141,20 +157,48 @@ Behavior notes / design decisions
 exception is a subclass of an ignored class, or whose message matches an ignored
 regex. If the filter itself raises for any reason, the error is logged and the
 event is returned rather than dropped. A bug in filtering can never silently
-blackhole error reporting. The one thing that is *not* skipped on that path is
-the Postgres ``DETAIL`` scrub: it runs as the filter's first statement, before
-anything else can raise, so a fail-open return is still a scrubbed event. A
-privacy control that fails open is not one. Relatedly, ignored classes and
+blackhole error reporting. The privacy controls (the hashed user, the
+secret-key filter below and the Postgres ``DETAIL`` scrub) are the exception.
+They run before anything else can raise, so a fail-open return is still a
+scrubbed event, and if one of them raises, the error is logged and the event is
+dropped. A privacy control that fails open is not one. Relatedly, ignored classes and
 message regexes are resolved and compiled once at init time (not per event), so
 a bad import path or invalid regex is reported once and skipped rather than
 raising inside ``before_send``.
 
-**LoggingIntegration is configured explicitly with ``event_level=None``.** By
-default the Sentry SDK promotes ``ERROR``-and-above log records into standalone
-issues. Because Open edX (via ``ol_openedx_logging``) emits structured
-structlog/stdlib logs heavily, that default produces duplicate and noisy Sentry
-issues. This plugin therefore installs ``LoggingIntegration(level=INFO,
-event_level=None)`` so log records become breadcrumbs only. Uncaught exceptions
+**Values under secret-like keys are filtered.** sentry-sdk 2 ran a default
+``EventScrubber`` that replaced the values of keys such as ``password``,
+``token``, ``api_key``, ``session`` and ``authorization`` with ``[Filtered]``
+in request data, extras, breadcrumb data, stack-frame locals and span data.
+sentry-sdk 3 removed it. The plugin restores it in ``before_send``, for the same
+keys anywhere in the event, nested values included, and in
+``before_send_span`` for span attributes, which ``before_send`` never sees in
+sentry-sdk 3. Names are matched whole, as in
+sentry-sdk 2. The plugin does not use ``data_collection``'s
+``stack_frame_variables`` denylist because it matches any part of a name and
+includes ``key``, which would hide ``course_key`` and ``usage_key``.
+``x_forwarded_for`` is filtered in both modes, as in sentry-sdk 2.70. With
+``SENTRY_SEND_DEFAULT_PII`` off, ``ip_address``, ``remote_addr`` and
+``x_real_ip`` are filtered too, as in sentry-sdk 2, and so is ``remoteip``,
+which edx-platform attaches to log records and which therefore reaches log
+breadcrumbs. A client IP inside a log message string is not filtered.
+
+**Query parameters are filtered by sentry-sdk 3's own denylist.** sentry-sdk 3
+replaces the value of any query parameter whose name contains one of its
+built-in terms (``key``, ``sid``, ``token``, ``session`` and others) with
+``[Filtered]``, in the event's ``query_string`` and in the ``http.query`` and
+``url.full`` span attributes, with PII on or off. That includes ``course_key``
+and ``usage_key``. No ``data_collection`` setting avoids it (``allowlist`` mode
+applies the same built-in terms), while sentry-sdk 2 sent query strings
+unfiltered. Keys in the URL path are not affected.
+
+**LoggingIntegration is configured explicitly with ``event_level=None``.**
+sentry-sdk 2 promoted ``ERROR``-and-above log records into standalone issues by
+default (sentry-sdk 3 defaults ``event_level`` to ``None``). Because Open edX
+(via ``ol_openedx_logging``) emits structured structlog/stdlib logs heavily,
+that produced duplicate and noisy Sentry issues. This plugin therefore installs
+``LoggingIntegration(level=None, breadcrumb_level=INFO, event_level=None)`` so
+log records become breadcrumbs only. Uncaught exceptions
 are still captured by the Django integration, so real errors are not lost.
 Operators who want the old log-as-event behavior can set
 ``SENTRY_LOG_EVENT_LEVEL``.
@@ -193,15 +237,17 @@ primary key.
   Celery tasks, code running outside the plugin's middleware (an outer
   middleware, a streaming response body), or a request whose user can't be
   loaded.
-* Performance transactions carry no user. The SDK finishes a request's
-  transaction after the plugin's middleware has returned, so the plugin only
-  removes the SDK's user from them. The hashed id is on error events.
+* Performance spans carry no user. A request's spans can finish after the
+  plugin's middleware has returned, so the plugin only removes the SDK's
+  ``user.*`` attributes from them. The hashed id is on error events.
 * That holds if ``SENTRY_SEND_DEFAULT_PII`` is also on, but cookies, headers
   and the ``REMOTE_ADDR`` request field are still governed by that flag. Leave
   it off.
 
-**Sentry's structured Logs feature is intentionally left OFF.** The plugin does
-not enable ``enable_logs`` / ``_experiments`` log ingestion. Application logs
+**Sentry's structured Logs feature is intentionally left OFF.** In sentry-sdk 3
+the ``LoggingIntegration``'s ``level`` option is the Sentry Logs threshold and
+defaults to ``INFO``, with no separate switch, so the plugin passes
+``level=None``. Application logs
 already ship to Loki via ``ol_openedx_logging``, so enabling Sentry Logs would
 double-ingest the same records. Sentry is used for error and (optionally)
 performance data; Loki remains the system of record for logs.

@@ -11,7 +11,8 @@ import pytest
 import sentry_sdk
 from ol_openedx_sentry.settings import sentry
 from sentry_sdk.integrations.logging import LoggingIntegration
-from sentry_sdk.transport import Transport
+
+from .helpers import RecordingTransport
 
 
 class TestLoadExceptionClass:
@@ -269,30 +270,19 @@ PG_PRIMARY_MESSAGE = (
 )
 
 
-class FakeTransport(Transport):
-    """Collect outgoing events instead of sending them."""
-
-    def __init__(self):
-        super().__init__()
-        self.events = []
-
-    def capture_envelope(self, envelope):
-        self.events.extend(
-            item.payload.json for item in envelope.items if item.type == "event"
-        )
-
-
 @pytest.fixture
 def sentry_transport():
     """Initialize the real SDK with the event filter, and detach it afterwards."""
-    transport = FakeTransport()
+    transport = RecordingTransport()
     sentry_sdk.init(
         dsn="https://k@o0.ingest.sentry.io/0",
         transport=transport,
         before_send=sentry.sentry_event_filter,
         default_integrations=False,
         integrations=[
-            LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)
+            LoggingIntegration(
+                level=None, breadcrumb_level=logging.INFO, event_level=logging.ERROR
+            )
         ],
     )
     yield transport
@@ -351,6 +341,13 @@ class TestScrubPgDetail:
         result = sentry.sentry_event_filter(event, {})
         assert result is event
         assert "learner@example.invalid" not in repr(result)
+
+    @pytest.mark.parametrize("scrub", ["_scrub_sensitive_keys", "_scrub_pg_details"])
+    def test_filter_drops_the_event_when_a_scrub_raises(self, mocker, caplog, scrub):
+        mocker.patch.object(sentry, scrub, side_effect=RuntimeError("boom"))
+        event = {"extra": {"password": "hunter2"}}  # pragma: allowlist secret
+        assert sentry.sentry_event_filter(event, {}) is None
+        assert "could not scrub the event; dropping it" in caplog.text
 
     def test_scrubs_breadcrumb_messages(self):
         """LoggingIntegration records the log message as a breadcrumb."""
@@ -458,8 +455,12 @@ class TestPluginSettings:
         sentry.plugin_settings(app_settings)
         init.assert_called_once()
         kwargs = init.call_args.kwargs
-        assert kwargs["send_default_pii"] is False
         assert kwargs["max_request_body_size"] == "never"
+        assert kwargs["before_send_span"].keywords["drop_user"] is False
+        assert (
+            kwargs["before_send_span"].keywords["sensitive_keys"]
+            == kwargs["before_send"].keywords["sensitive_keys"]
+        )
         assert kwargs["before_send"] is not None
         integrations = kwargs["integrations"]
         logging_integrations = [
@@ -477,7 +478,29 @@ class TestPluginSettings:
             }
         )
         sentry.plugin_settings(app_settings)
-        assert init.call_args.kwargs["send_default_pii"] is True
+        kwargs = init.call_args.kwargs
+        assert kwargs["data_collection"] == {
+            "http_bodies": ["incoming_request"],
+            "database_query_data": False,
+        }
+        sensitive_keys = kwargs["before_send"].keywords["sensitive_keys"]
+        assert "password" in sensitive_keys
+        assert "ip_address" not in sensitive_keys
+
+    @pytest.mark.parametrize("token", ["false", "true", 1, None])
+    def test_non_bool_send_default_pii_leaves_pii_off(self, mocker, caplog, token):
+        init = mocker.patch.object(sentry.sentry_sdk, "init")
+        app_settings = types.SimpleNamespace(
+            ENV_TOKENS={
+                "SENTRY_DSN": "https://example.invalid/1",
+                "SENTRY_SEND_DEFAULT_PII": token,
+            }
+        )
+        sentry.plugin_settings(app_settings)
+        kwargs = init.call_args.kwargs
+        assert kwargs["data_collection"]["user_info"] is False
+        assert "ip_address" in kwargs["before_send"].keywords["sensitive_keys"]
+        assert "SENTRY_SEND_DEFAULT_PII must be a boolean" in caplog.text
 
     def test_request_bodies_opt_in(self, mocker):
         init = mocker.patch.object(sentry.sentry_sdk, "init")
