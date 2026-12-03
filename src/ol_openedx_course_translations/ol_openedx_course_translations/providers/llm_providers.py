@@ -258,8 +258,7 @@ class LLMProvider(TranslationProvider):
     - For HTML/XML inputs, this class must NEVER send raw markup to the LLM.
       It uses HtmlXmlTranslationHelper to extract safe, small units (text nodes,
       allowlisted attribute VALUES and single dropdown options), batch-translates
-      them, and reinserts them into
-      the existing DOM without changing structure.
+      them, and reinserts them into the existing DOM without changing structure.
     - For plain text inputs, it uses structured prompting with markers.
     """
 
