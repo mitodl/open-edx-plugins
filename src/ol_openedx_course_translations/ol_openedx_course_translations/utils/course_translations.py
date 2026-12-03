@@ -33,14 +33,12 @@ from ol_openedx_course_translations.providers.llm_providers import (
 )
 from ol_openedx_course_translations.utils.constants import (
     ANSWER_PLACEHOLDER,
-    NEVER_TRANSLATE_ATTRS,
     PROVIDER_ANTHROPIC,
     PROVIDER_AZURE,
     PROVIDER_GEMINI,
     PROVIDER_MISTRAL,
     PROVIDER_OPENAI,
     TRANSLATABLE_ATTRS_BASE,
-    TRANSLATABLE_ATTRS_OPTIONINPUT_ONLY,
     XML_FORMAT_ATTR,
 )
 
@@ -604,6 +602,7 @@ class _TranslationUnitRef:
       - "text": element.text
       - "tail": element.tail
       - "attr": element.attrib[attr_name]
+      - "option": one option of a dropdown's `options`, by its position
 
     protected: the expected answers swapped for placeholders in this unit, in
     placeholder order
@@ -613,6 +612,7 @@ class _TranslationUnitRef:
     xpath: str
     attr_name: str | None = None
     protected: tuple[str, ...] = ()
+    option: int | None = None
 
 
 class HtmlXmlTranslationHelper:
@@ -625,8 +625,8 @@ class HtmlXmlTranslationHelper:
     - Preserves whitespace/indentation by keeping leading/trailing whitespace untouched
       and translating only the "core" (stripped) text/attribute value.
     - Applies Open edX-specific rules:
-      * Translate the `options` attribute VALUE ONLY on <optioninput>, then set
-        `correct` to the translated option at the source answer's position
+      * Translate each option of an <optioninput>'s `options` on its own, then
+        rebuild `options` and set `correct` from the same positions
       * Never translate `correct` on its own
       * Never adds `display_name` (only translates it if present)
       * Keeps a problem's expected answers (customresponse `expect`, non-regexp
@@ -726,26 +726,13 @@ class HtmlXmlTranslationHelper:
                 continue
             yield el
 
-    def _is_translatable_attr(self, el: etree._Element, attr_name: str) -> bool:
-        # Never translate data-* or most aria-* (except aria-label)
-        if attr_name.startswith("data-"):
-            return False
-        if attr_name.startswith("aria-") and attr_name != "aria-label":
-            return False
-
-        if attr_name in NEVER_TRANSLATE_ATTRS:
-            return False
-
-        if attr_name in TRANSLATABLE_ATTRS_BASE:
-            # Open edX: do not add display_name; extraction only happens if exists
-            return True
-
-        # Open edX rule: options only inside <optioninput>
-        if attr_name in TRANSLATABLE_ATTRS_OPTIONINPUT_ONLY:
-            return (el.tag or "").lower() == "optioninput"
-
-        # Do NOT attempt to translate other attributes (incl. value) by default
-        return False
+    @staticmethod
+    def _is_translatable_attr(attr_name: str) -> bool:
+        """
+        Whether an attribute's value is translated: an allowlist, so data-*,
+        aria-* (but aria-label), ids, links and a dropdown's options never are.
+        """
+        return attr_name in TRANSLATABLE_ATTRS_BASE
 
     def _should_translate_text_in_element(self, el: etree._Element) -> bool:
         return (el.tag or "").lower() not in self._SKIP_TEXT_TAGS
@@ -807,8 +794,8 @@ class HtmlXmlTranslationHelper:
         """
         Everything in the markup that translation must not change: where each
         element sits, its attribute names, the values of attributes that aren't
-        translated, the content of elements whose text isn't translated, which
-        dropdown option is the correct one, and the exact expected answers each
+        translated (a dropdown's options and correct among them), the content of
+        elements whose text isn't translated, and the exact expected answers each
         element's text quotes, plus any text after a comment. When an answer is
         also a common word in the target language ("no" in Spanish), a validator
         fix that drops one use of it is rejected too; the first translation is
@@ -828,7 +815,7 @@ class HtmlXmlTranslationHelper:
                 *sorted(
                     (n, v)
                     for n, v in el.attrib.items()
-                    if self._is_translatable_attr(el, n)
+                    if self._is_translatable_attr(n)
                 ),
             ]
             return [(slot, slot_shape(value or "")) for slot, value in slots]
@@ -849,15 +836,11 @@ class HtmlXmlTranslationHelper:
                 # child elements (a hint in <additional_answer>) are entries of
                 # their own below
                 None if self._should_translate_text_in_element(el) else el.text,
+                # A dropdown's options and correct are not translatable
+                # attributes, so they must come back exactly as they were
                 sorted(
-                    (name, None if self._is_translatable_attr(el, name) else value)
+                    (name, None if self._is_translatable_attr(name) else value)
                     for name, value in el.attrib.items()
-                    # A dropdown's correct is checked by _dropdown_answer below
-                    if not (name == "correct" and self._is_dropdown(el))
-                ),
-                self._is_dropdown(el)
-                and (
-                    self._dropdown_answer(el) or (el.get("options"), el.get("correct"))
                 ),
             )
             for el in self._iter_elements(root)
@@ -880,7 +863,7 @@ class HtmlXmlTranslationHelper:
         Parse a dropdown's options like capa's OptionInput.parse_options.
 
         Returns None for options capa would misread (not quoted strings) or that
-        repeat, since those can't be matched up with a translation by position.
+        repeat, since then no single option can be the translated answer.
         """
         options = re.sub(r"([a-zA-Z])('|\\')([a-zA-Z])", r"\1&#39;\3", options)
         options = re.sub(r"\\'", r"&#39;", options)
@@ -896,40 +879,41 @@ class HtmlXmlTranslationHelper:
         parsed = [token[1:-1].replace("&#39;", "'") for token in tokens]
         return parsed if len(set(parsed)) == len(parsed) else None
 
-    def _dropdown_answer(self, el: etree._Element) -> tuple[int, int] | None:
+    def _dropdown_options(self, el: etree._Element) -> list[str] | None:
         """
-        (index of the correct option, option count) for a dropdown, or None when
-        its options can't be matched up by position (unreadable, repeated, or
-        `correct` isn't one of them).
+        Return a dropdown's options, or None when they can't be translated one by one
+        (not a dropdown, unreadable, repeated, or `correct` isn't one of them).
         """
-        options = self._parse_options(el.get("options", ""))
-        if not options or el.get("correct") not in options:
+        if not self._is_dropdown(el):
             return None
-        return (options.index(el.get("correct")), len(options))
+        options = self._parse_options(el.get("options", ""))
+        return options if options and el.get("correct") in options else None
 
-    def _set_dropdown_options(self, el: etree._Element, translated: str) -> None:
+    def _set_dropdown_options(
+        self, el: etree._Element, translated: dict[int, str]
+    ) -> None:
         """
-        Set a dropdown's translated options and point `correct` at its option.
+        Rebuild a dropdown's options from their translations and point `correct`
+        at the same position.
 
-        `correct` is never translated on its own: the LLM writes a word in a list
-        differently from the same word alone ("avril" vs "Avril"), and capa needs
-        an exact match. If the translated options can't be matched up with the
-        source ones, the dropdown keeps its source options.
+        Each option is translated on its own and `correct` never is: the LLM
+        writes a word in a list differently from the same word alone ("avril"
+        vs "Avril"), may reorder a list, and capa needs an exact match.
         """
-        answer = self._dropdown_answer(el)
-        options = self._parse_options(translated)
-        # shortcut: matched by position, so an LLM that reorders the options
-        # moves the answer; compare meanings if reordering shows up in practice
-        if answer and options and len(options) == answer[1]:
-            el.set("options", translated)
-            el.set("correct", options[answer[0]])
+        source = self._dropdown_options(el) or []
+        options = [translated.get(i, option) for i, option in enumerate(source)]
+        if len(set(options)) < len(options):
+            logger.warning(
+                "Keeping the source options of the dropdown at %s: two "
+                "translations came out the same: %r",
+                el.getroottree().getpath(el),
+                options,
+            )
             return
-        logger.warning(
-            "Keeping the source options of the dropdown at %s: they or their "
-            "translation can't be matched up by position. LLM output: %r",
-            el.getroottree().getpath(el),
-            translated[:200],
-        )
+        el.set("correct", options[source.index(el.get("correct"))])
+        # Escaped quotes read back the way capa's parse_options reads them
+        quoted = ("'" + option.replace("'", "\\'") + "'" for option in options)
+        el.set("options", f"({','.join(quoted)})")
 
     def extract_units(  # noqa: C901
         self, raw: str
@@ -990,7 +974,7 @@ class HtmlXmlTranslationHelper:
             for attr_name, attr_val in list(el.attrib.items()):
                 if not attr_val:
                     continue
-                if not self._is_translatable_attr(el, attr_name):
+                if not self._is_translatable_attr(attr_name):
                     continue
                 _leading, core, _trailing = self._split_preserve_outer_ws(attr_val)
                 if not core.strip():
@@ -1002,9 +986,22 @@ class HtmlXmlTranslationHelper:
                     _TranslationUnitRef("attr", tree.getpath(el), attr_name=attr_name),
                 )
 
+            if (options := self._dropdown_options(el)) is not None:
+                for index, option in enumerate(options):
+                    add_unit(
+                        option,
+                        _TranslationUnitRef("option", tree.getpath(el), option=index),
+                    )
+            elif self._is_dropdown(el):
+                logger.warning(
+                    "Keeping the source options of the dropdown at %s: they "
+                    "repeat, can't be read, or don't include its correct answer",
+                    tree.getpath(el),
+                )
+
         return root, units, refs
 
-    def apply_translations(
+    def apply_translations(  # noqa: C901
         self,
         root: etree._Element,
         refs: list[_TranslationUnitRef],
@@ -1020,6 +1017,7 @@ class HtmlXmlTranslationHelper:
             raise ValueError("Translation unit count mismatch")  # noqa: TRY003, EM101
 
         tree = root.getroottree()
+        dropdowns: dict[str, dict[int, str]] = {}
         for ref, translated_unit in zip(refs, translated_units, strict=True):
             nodes = tree.xpath(ref.xpath)
             if not nodes:
@@ -1050,13 +1048,12 @@ class HtmlXmlTranslationHelper:
                 if ref.attr_name in el.attrib:
                     orig = el.attrib.get(ref.attr_name, "")
                     leading, _, trailing = self._split_preserve_outer_ws(orig)
-                    value = f"{leading}{translated_core}{trailing}"
-                    if ref.attr_name == "options":
-                        self._set_dropdown_options(el, value)
-                    else:
-                        el.attrib[ref.attr_name] = value
-            else:
-                continue
+                    el.attrib[ref.attr_name] = f"{leading}{translated_core}{trailing}"
+            elif ref.kind == "option" and ref.option is not None:
+                # Applied once every option of the dropdown is in
+                dropdowns.setdefault(ref.xpath, {})[ref.option] = translated_core
+        for xpath, translated in dropdowns.items():
+            self._set_dropdown_options(tree.xpath(xpath)[0], translated)
         return root
 
     def serialize(self, root: etree._Element) -> str:
