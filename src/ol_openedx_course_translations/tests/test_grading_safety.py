@@ -175,18 +175,18 @@ DROPDOWN = (
 
 
 @pytest.mark.parametrize(
-    ("candidate", "keeps"),
+    "candidate",
     [
-        (DROPDOWN.replace("oui", "yes").replace("l'eau", "water"), True),
-        # The validator picks another option, or one no option matches
-        (DROPDOWN.replace('correct="l\'eau"', 'correct="oui"'), False),
-        (DROPDOWN.replace("'oui','l'eau'", "'Oui','L'eau'"), False),
+        # A validator may not touch a dropdown, even consistently
+        DROPDOWN.replace("oui", "yes").replace("l'eau", "water"),
+        DROPDOWN.replace('correct="l\'eau"', 'correct="oui"'),
+        DROPDOWN.replace("'oui','l'eau'", "'Oui','L'eau'"),
         # Grading code after a comment
-        (DROPDOWN.replace("LIMIT = 5", "LIMIT = 0"), False),
+        DROPDOWN.replace("LIMIT = 5", "LIMIT = 0"),
     ],
 )
-def test_the_correct_option_and_grading_code_are_locked(candidate, keeps):
-    assert keeps_markup_structure(DROPDOWN, candidate, is_xml=True) is keeps
+def test_the_dropdown_and_grading_code_are_locked(candidate):
+    assert not keeps_markup_structure(DROPDOWN, candidate, is_xml=True)
 
 
 MONTHS = (
@@ -194,61 +194,49 @@ MONTHS = (
     "<optioninput options=\"('January','April','May')\" correct=\"April\"/>"
     "</optionresponse></problem>"
 )
+FRENCH = {"January": "janvier", "April": "avril", "May": "mai"}
 
 
 @pytest.mark.parametrize(
-    ("translated_options", "expected"),
+    ("translations", "expected"),
     [
-        # The LLM's options are used and correct follows them by position
+        (FRENCH, "options=\"('janvier','avril','mai')\" correct=\"avril\""),
+        # The answer written differently on its own can't happen: it is the
+        # same translation of the same slot
         (
-            "('janvier','avril','mai')",
-            "options=\"('janvier','avril','mai')\" correct=\"avril\"",
+            {**FRENCH, "April": "Avril"},
+            "options=\"('janvier','Avril','mai')\" correct=\"Avril\"",
         ),
-        # An option went missing: the source dropdown is kept
+        # An option left as it was keeps its source text
         (
-            "('janvier','avril')",
-            "options=\"('January','April','May')\" correct=\"April\"",
+            {"January": "janvier", "May": "mai"},
+            "options=\"('janvier','April','mai')\" correct=\"April\"",
         ),
-        # Output capa would misread, or where two options become the same word
-        *(
-            (bad, "options=\"('January','April','May')\" correct=\"April\"")
-            for bad in (
-                "janvier, avril, mai",
-                "('janvier', avril, 'mai')",
-                "('janvier','avril)",
-                "('mai','mai','mai')",
-            )
-        ),
-        # An apostrophe in the answer, escaped the way capa reads it
-        ("('janvier','d\\'avril','mai')", 'correct="d\'avril"'),
     ],
 )
-def test_correct_follows_the_translated_options(translated_options, expected):
-    units, translated = translate(
-        MONTHS, lambda unit: translated_options if unit.startswith("(") else unit
-    )
+def test_each_option_is_translated_in_its_own_slot(translations, expected):
+    units, translated = translate(MONTHS, lambda unit: translations.get(unit, unit))
 
-    # correct is never sent on its own, so it can't be written differently
-    assert units == ["('January','April','May')"]
+    # correct is never sent, and options go one by one, so the LLM can't
+    # reorder them or write the answer differently
+    assert units == ["January", "April", "May"]
     assert expected in translated
 
 
-FRENCH_MONTHS = MONTHS.replace("'January','April','May'", "'janvier','avril','mai'")
-FRENCH_MONTHS = FRENCH_MONTHS.replace('correct="April"', 'correct="avril"')
+def test_an_option_with_an_apostrophe_reads_back_as_capa_reads_it():
+    helper = HtmlXmlTranslationHelper(is_xml=True)
+    root, units, refs = helper.extract_units(MONTHS)
+    root = helper.apply_translations(
+        root, refs, [{**FRENCH, "April": "d'avril"}[unit] for unit in units]
+    )
+    dropdown = root.find(".//optioninput")
 
-
-@pytest.mark.parametrize(
-    ("candidate", "keeps"),
-    [
-        # The validator fixes the answer's wording in both places
-        (FRENCH_MONTHS.replace("avril", "Avril"), True),
-        # ... or drops or repeats an option
-        (FRENCH_MONTHS.replace(",'mai'", ""), False),
-        (FRENCH_MONTHS.replace("'mai'", "'avril'"), False),
-    ],
-)
-def test_validation_keeps_every_option(candidate, keeps):
-    assert keeps_markup_structure(FRENCH_MONTHS, candidate, is_xml=True) is keeps
+    assert dropdown.get("correct") == "d'avril"
+    assert helper._parse_options(dropdown.get("options")) == [  # noqa: SLF001
+        "janvier",
+        "d'avril",
+        "mai",
+    ]
 
 
 REPEATED = (
@@ -259,12 +247,16 @@ REPEATED = (
 
 
 @pytest.mark.parametrize(
-    "source", [REPEATED, MONTHS.replace('correct="April"', ""), MONTHS]
+    "source",
+    [
+        REPEATED,
+        MONTHS.replace('correct="April"', ""),
+        # Two options that translate to the same word
+        MONTHS,
+    ],
 )
 def test_a_dropdown_kept_in_the_source_language_is_logged(source, caplog):
-    _, translated = translate(
-        source, lambda unit: "('oui','non','oui')" if unit.startswith("(") else unit
-    )
+    _, translated = translate(source, lambda _unit: "oui")
 
     assert "oui" not in translated
     assert "Keeping the source options" in caplog.text

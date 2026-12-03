@@ -13,6 +13,16 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[0.13.2] - 2026-12-03
+~~~~~~~~~~~~~~~~~~~~~
+Fixed
+-----
+- Each option of a dropdown is now translated on its own, and ``options`` and
+  ``correct`` are rebuilt from the same positions. The LLM used to translate
+  the whole option list at once, so a reordered list would have moved the
+  graded answer to another option. The validation pass may no longer change a
+  dropdown's ``options`` or ``correct`` at all.
+
 [0.13.1] - 2026-12-03
 ~~~~~~~~~~~~~~~~~~~~~
 Fixed
