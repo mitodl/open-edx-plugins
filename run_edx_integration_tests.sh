@@ -118,6 +118,11 @@ if [ "$SKIP_BUILD" != true ]; then
 	uv export --only-dev --no-hashes --no-annotate >ol_test_requirements.txt
 	uv pip install -r ol_test_requirements.txt
 
+	# The image's openedx_platform dist-info was built from an older checkout,
+	# so its XBlock entry points can name modules master has since deleted.
+	echo "===== Refreshing edx-platform metadata ====="
+	uv pip install --no-deps -e /openedx/edx-platform
+
 	# output the packages which are installed for logging
 	echo "===== Installed Python Packages ====="
 	pip freeze | sort
