@@ -46,7 +46,7 @@ from ol_openedx_course_translations.utils.benchmark import (
     BENCHMARK_TAG_HANDLING,
     Benchmark,
     BenchmarkError,
-    units_and_elements,
+    translatable_units,
 )
 from ol_openedx_course_translations.utils.course_translations import (
     HtmlXmlTranslationHelper,
@@ -514,7 +514,7 @@ class FakeProvider:
     A scripted provider whose output says which translator produced it.
 
     Structure is preserved through translation and validation, because the
-    command rejects an arm whose element count changes.
+    command rejects a validator arm whose markup changes more than its text.
     """
 
     # Every instance built during a test, so a test can assert what the tasks
@@ -1512,7 +1512,7 @@ def test_a_loader_parser_bug_is_not_reported_as_bad_content():
     """Only a parse failure is the block's fault; a bug here must escape."""
     with (
         mock.patch(
-            "ol_openedx_course_translations.utils.benchmark.units_and_elements",
+            "ol_openedx_course_translations.utils.benchmark.translatable_units",
             side_effect=TypeError("extractor is broken"),
         ),
         pytest.raises(TypeError, match="extractor is broken"),
@@ -1564,19 +1564,6 @@ def test_the_benchmark_argument_is_required():
         )
 
 
-def test_comments_are_not_counted_as_elements():
-    """
-    The element count gates a validator's arm: counting a comment would make
-    a validator that touched one look like it restructured the document.
-    """
-    # Inside the markup, not before it. A leading comment is discarded at
-    # parse time, so putting it there would test nothing.
-    with_comment = "<p>Conduction moves heat.</p><!-- note -->"
-    without = "<p>Conduction moves heat.</p>"
-
-    assert units_and_elements(with_comment)[1] == units_and_elements(without)[1]
-
-
 def test_a_body_with_no_element_node_counts_zero_rather_than_crashing():
     """
     lxml's HTML parser returns no root at all for a document with no element
@@ -1589,7 +1576,7 @@ def test_a_body_with_no_element_node_counts_zero_rather_than_crashing():
     )
 
     for body in ("<!-- draft -->", "<!DOCTYPE html>", "<?xml version='1.0'?>", "   "):
-        assert benchmark_module.units_and_elements(body) == ([], 0)
+        assert benchmark_module.translatable_units(body) == []
         assert benchmark_module.count_unchanged_units(body, benchmark) == 0
 
 
@@ -1613,13 +1600,13 @@ def test_a_body_with_no_element_node_counts_zero_inside_the_platform_too():
         "parse",
         side_effect=AttributeError("'NoneType' object has no attribute 'getroottree'"),
     ):
-        assert benchmark_module.units_and_elements("<!-- draft -->") == ([], 0)
+        assert benchmark_module.translatable_units("<!-- draft -->") == []
         assert benchmark_module.count_unchanged_units("<!-- draft -->", benchmark) == 0
 
     # A bug in the extractor must still escape rather than read as zero.
     with (
         mock.patch.object(
-            benchmark_module, "units_and_elements", side_effect=TypeError("broken")
+            benchmark_module, "translatable_units", side_effect=TypeError("broken")
         ),
         pytest.raises(TypeError, match="broken"),
     ):
@@ -1655,12 +1642,11 @@ def test_the_run_is_scored_on_the_content_it_pinned(benchmark_block):
     assert arm.split()[-1] == "1"
 
 
-def test_benchmark_content_parses_into_units_and_elements():
+def test_benchmark_content_parses_into_units():
     """The parser the command and every task share, on real benchmark content."""
-    units, elements = units_and_elements(BENCHMARK)
+    units = translatable_units(BENCHMARK)
 
     assert len(units) > 2  # noqa: PLR2004
-    assert elements > 2  # noqa: PLR2004
     # The display_name attribute is translatable and must be picked up; the
     # exact value, since a substring check would also match the body text.
     assert "Heat Transfer" in units

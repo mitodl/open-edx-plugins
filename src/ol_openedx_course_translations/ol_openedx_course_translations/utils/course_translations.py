@@ -10,9 +10,10 @@ or attribute names
 import json
 import logging
 import re
+import shlex
 import shutil
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree.ElementTree import Element
 
@@ -31,6 +32,7 @@ from ol_openedx_course_translations.providers.llm_providers import (
     OpenAIProvider,
 )
 from ol_openedx_course_translations.utils.constants import (
+    ANSWER_PLACEHOLDER,
     NEVER_TRANSLATE_ATTRS,
     PROVIDER_ANTHROPIC,
     PROVIDER_AZURE,
@@ -602,11 +604,15 @@ class _TranslationUnitRef:
       - "text": element.text
       - "tail": element.tail
       - "attr": element.attrib[attr_name]
+
+    protected: the expected answers swapped for placeholders in this unit, in
+    placeholder order
     """
 
     kind: str
     xpath: str
     attr_name: str | None = None
+    protected: tuple[str, ...] = ()
 
 
 class HtmlXmlTranslationHelper:
@@ -619,9 +625,14 @@ class HtmlXmlTranslationHelper:
     - Preserves whitespace/indentation by keeping leading/trailing whitespace untouched
       and translating only the "core" (stripped) text/attribute value.
     - Applies Open edX-specific rules:
-      * Translate `options` and `correct` attribute VALUES ONLY on <optioninput>
-      * Never translate `correct` elsewhere
+      * Translate the `options` attribute VALUE ONLY on <optioninput>, then set
+        `correct` to the translated option at the source answer's position
+      * Never translate `correct` on its own
       * Never adds `display_name` (only translates it if present)
+      * Keeps a problem's expected answers (customresponse `expect`, non-regexp
+        stringresponse `answer` and `additional_answer`) untranslated wherever its
+        text quotes them, so "Type yes" never becomes "Tapez oui" while the
+        grader still wants "yes"
 
     Limitations:
     - HTML parsing with lxml may normalize malformed HTML; prefer XML/XHTML
@@ -629,8 +640,34 @@ class HtmlXmlTranslationHelper:
     - For HTML fragments, serialization attempts to return the <body> inner HTML.
     """
 
-    # Tags whose text content should not be translated (non-user-visible)
-    _SKIP_TEXT_TAGS = {"script", "style"}
+    # Tags whose text content should not be translated (non-user-visible).
+    # answer holds a problem's Python grader, grader_payload its external
+    # grader's config and additional_answer (in old OLX) an accepted answer, so
+    # translating any of them can break grading.
+    _SKIP_TEXT_TAGS = {
+        "script",
+        "style",
+        "answer",
+        "grader_payload",
+        "additional_answer",
+    }
+    # Answers the platform compares a learner's input against. A regexp
+    # stringresponse answer is a pattern, not text a learner types.
+    # shortcut: an answer that only appears inside an <answer> grader's Python
+    # (no expect attribute) isn't found; parse the grader if courses rely on it.
+    _EXPECTED_ANSWERS_XPATH = (
+        "//customresponse/@expect"
+        # capa falls back to @answer when a customresponse has no @expect
+        " | //customresponse[not(@expect)]/@answer"
+        " | //stringresponse[not(contains(@type, 'regexp'))]/@answer"
+        " | //stringresponse[not(contains(@type, 'regexp'))]/additional_answer/@answer"
+        # Pre-2015 OLX puts it in the text; capa copies that to @answer on load
+        " | //stringresponse[not(contains(@type, 'regexp'))]"
+        "/additional_answer[not(@answer) or @answer='']/text()"
+    )
+    # Old OLX lists several answers in one, e.g. answer="yes_or_no"
+    _ANSWER_SEPARATOR = "_or_"
+    _MIN_PROTECTED_ANSWER_LENGTH = 2
 
     def __init__(self, *, is_xml: bool):
         self.is_xml = is_xml
@@ -650,6 +687,16 @@ class HtmlXmlTranslationHelper:
             remove_blank_text=False,
         )
         return etree.fromstring(raw.encode("utf-8"), parser=parser)
+
+    def parse_or_none(self, raw: str) -> etree._Element | None:
+        """Parse markup, or None when it has no element at all."""
+        try:
+            return self.parse(raw)
+        except AttributeError:
+            # edx-platform's defuse_xml_libs() replaces lxml.etree, and its
+            # fromstring raises here on an element-free document (a lone
+            # comment, DOCTYPE or PI) where bare lxml returns None
+            return None
 
     @staticmethod
     def _split_preserve_outer_ws(value: str) -> tuple[str, str, str]:
@@ -687,7 +734,7 @@ class HtmlXmlTranslationHelper:
             # Open edX: do not add display_name; extraction only happens if exists
             return True
 
-        # Open edX rule: options/correct only inside <optioninput>
+        # Open edX rule: options only inside <optioninput>
         if attr_name in TRANSLATABLE_ATTRS_OPTIONINPUT_ONLY:
             return (el.tag or "").lower() == "optioninput"
 
@@ -712,11 +759,179 @@ class HtmlXmlTranslationHelper:
             return True
         return False
 
+    def _expected_answer_pattern(self, root: etree._Element) -> re.Pattern | None:
+        """
+        Match the problem's expected answers as whole words, longest first so
+        "York City" wins over "York". None when it has none. Answers shorter than
+        two characters are left out, as they would match ordinary words like "a".
+        """
+        stripped = (
+            answer.strip()
+            for raw in root.xpath(self._EXPECTED_ANSWERS_XPATH)
+            # capa splits only stringresponse answers on _or_, not expect
+            for answer in (
+                [raw]
+                if raw.getparent().tag == "customresponse"
+                else raw.split(self._ANSWER_SEPARATOR)
+            )
+        )
+        answers = {
+            answer
+            for answer in stripped
+            if len(answer) >= self._MIN_PROTECTED_ANSWER_LENGTH
+        }
+        if not answers:
+            return None
+        alternatives = "|".join(
+            re.escape(answer) for answer in sorted(answers, key=len, reverse=True)
+        )
+        return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+
+    @staticmethod
+    def _restore_answers(translated: str, protected: tuple[str, ...]) -> str | None:
+        """Put the protected answers back, or None if the LLM dropped a placeholder."""
+        for index, answer in enumerate(protected):
+            placeholder = ANSWER_PLACEHOLDER.format(index)
+            if placeholder not in translated:
+                return None
+            translated = translated.replace(placeholder, answer)
+        return translated
+
+    def locked_shape(self, raw: str) -> list:
+        """
+        Everything in the markup that translation must not change: where each
+        element sits, its attribute names, the values of attributes that aren't
+        translated, the content of elements whose text isn't translated, which
+        dropdown option is the correct one, and the exact expected answers each
+        element's text quotes, plus any text after a comment. When an answer is
+        also a common word in the target language ("no" in Spanish), a validator
+        fix that drops one use of it is rejected too; the first translation is
+        kept. Only meant to be compared with ==.
+        """
+        root = self.parse_or_none(raw)
+        if root is None:
+            return []
+        answer_pattern = self._expected_answer_pattern(root)
+        tree = root.getroottree()
+
+        def quoted_answers(el: etree._Element) -> list:
+            # Per slot, so an answer can't move from a label into the text
+            slots = [
+                ("text", el.text if self._should_translate_text_in_element(el) else ""),
+                ("tail", el.tail),
+                *sorted(
+                    (n, v)
+                    for n, v in el.attrib.items()
+                    if self._is_translatable_attr(el, n)
+                ),
+            ]
+            return [(slot, slot_shape(value or "")) for slot, value in slots]
+
+        def slot_shape(value: str) -> str | list[str]:
+            # Numbers, URLs and the like are never translated, so they must
+            # come back as they were; elsewhere only the quoted answers matter
+            if value.strip() and self._looks_like_nontranslatable(value.strip()):
+                return value
+            return answer_pattern.findall(value) if answer_pattern else []
+
+        return [
+            (
+                # The path alone shows default-namespaced tags as *[n]
+                (tree.getpath(el), el.tag),
+                quoted_answers(el),
+                # Its own text only: text after a comment inside it and its
+                # child elements (a hint in <additional_answer>) are entries of
+                # their own below
+                None if self._should_translate_text_in_element(el) else el.text,
+                sorted(
+                    (name, None if self._is_translatable_attr(el, name) else value)
+                    for name, value in el.attrib.items()
+                    # A dropdown's correct is checked by _dropdown_answer below
+                    if not (name == "correct" and self._is_dropdown(el))
+                ),
+                self._is_dropdown(el)
+                and (
+                    self._dropdown_answer(el) or (el.get("options"), el.get("correct"))
+                ),
+            )
+            for el in self._iter_elements(root)
+        ] + [
+            # Text after a comment or processing instruction is never translated,
+            # so it must come back exactly as it was
+            (tree.getpath(node), node.tail)
+            for node in root.iter()
+            if not isinstance(node.tag, str) and node.tail
+        ]
+
+    @staticmethod
+    def _is_dropdown(el: etree._Element) -> bool:
+        """Whether el is a dropdown that lists its options in an attribute."""
+        return (el.tag or "").lower() == "optioninput" and "options" in el.attrib
+
+    @staticmethod
+    def _parse_options(options: str) -> list[str] | None:
+        """
+        Parse a dropdown's options like capa's OptionInput.parse_options.
+
+        Returns None for options capa would misread (not quoted strings) or that
+        repeat, since those can't be matched up with a translation by position.
+        """
+        options = re.sub(r"([a-zA-Z])('|\\')([a-zA-Z])", r"\1&#39;\3", options)
+        options = re.sub(r"\\'", r"&#39;", options)
+        lexer = shlex.shlex(options[1:-1])
+        lexer.quotes = "'"
+        lexer.whitespace = ", "
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            return None
+        if not all(len(t) > 1 and t[0] == t[-1] == "'" for t in tokens):
+            return None
+        parsed = [token[1:-1].replace("&#39;", "'") for token in tokens]
+        return parsed if len(set(parsed)) == len(parsed) else None
+
+    def _dropdown_answer(self, el: etree._Element) -> tuple[int, int] | None:
+        """
+        (index of the correct option, option count) for a dropdown, or None when
+        its options can't be matched up by position (unreadable, repeated, or
+        `correct` isn't one of them).
+        """
+        options = self._parse_options(el.get("options", ""))
+        if not options or el.get("correct") not in options:
+            return None
+        return (options.index(el.get("correct")), len(options))
+
+    def _set_dropdown_options(self, el: etree._Element, translated: str) -> None:
+        """
+        Set a dropdown's translated options and point `correct` at its option.
+
+        `correct` is never translated on its own: the LLM writes a word in a list
+        differently from the same word alone ("avril" vs "Avril"), and capa needs
+        an exact match. If the translated options can't be matched up with the
+        source ones, the dropdown keeps its source options.
+        """
+        answer = self._dropdown_answer(el)
+        options = self._parse_options(translated)
+        # shortcut: matched by position, so an LLM that reorders the options
+        # moves the answer; compare meanings if reordering shows up in practice
+        if answer and options and len(options) == answer[1]:
+            el.set("options", translated)
+            el.set("correct", options[answer[0]])
+            return
+        logger.warning(
+            "Keeping the source options of the dropdown at %s: they or their "
+            "translation can't be matched up by position. LLM output: %r",
+            el.getroottree().getpath(el),
+            translated[:200],
+        )
+
     def extract_units(  # noqa: C901
         self, raw: str
-    ) -> tuple[etree._Element, list[str], list[_TranslationUnitRef]]:
+    ) -> tuple[etree._Element | None, list[str], list[_TranslationUnitRef]]:
         """
         Parse markup and extract a list of dedicated translation units.
+
+        The root is None, with no units, when the markup has no element at all.
 
         Returns:
             (root, units, refs)
@@ -724,10 +939,13 @@ class HtmlXmlTranslationHelper:
             - units: list of *core* strings to translate (trimmed, no outer ws)
             - refs: parallel list of references describing where each unit belongs
         """
-        root = self.parse(raw)
+        root = self.parse_or_none(raw)
+        if root is None:
+            return root, [], []
 
         units: list[str] = []
         refs: list[_TranslationUnitRef] = []
+        answer_pattern = self._expected_answer_pattern(root)
 
         def add_unit(text: str, ref: _TranslationUnitRef) -> None:
             if text is None:
@@ -737,19 +955,30 @@ class HtmlXmlTranslationHelper:
                 return
             if self._looks_like_nontranslatable(core):
                 return
+            protected: list[str] = []
+            # shortcut: matched within one text piece, so an answer split by
+            # inline markup ("<b>New</b> York") isn't protected; match across
+            # an element's itertext() if courses format answers that way
+            if answer_pattern:
+
+                def to_placeholder(match: re.Match) -> str:
+                    protected.append(match.group(0))
+                    return ANSWER_PLACEHOLDER.format(len(protected) - 1)
+
+                core = answer_pattern.sub(to_placeholder, core)
             # Store only core; outer whitespace is preserved on reinsertion
             units.append(core)
-            refs.append(ref)
+            refs.append(replace(ref, protected=tuple(protected)))
 
         tree = root.getroottree()
 
         for el in self._iter_elements(root):
-            # Text node
-            if self._should_translate_text_in_element(el):
-                if el.text:
-                    add_unit(el.text, _TranslationUnitRef("text", tree.getpath(el)))
-                if el.tail:
-                    add_unit(el.tail, _TranslationUnitRef("tail", tree.getpath(el)))
+            # Text node. A tail is the parent's text after this element closes,
+            # so it is translated even when this element's own text is skipped.
+            if el.text and self._should_translate_text_in_element(el):
+                add_unit(el.text, _TranslationUnitRef("text", tree.getpath(el)))
+            if el.tail:
+                add_unit(el.tail, _TranslationUnitRef("tail", tree.getpath(el)))
 
             # Attribute values
             for attr_name, attr_val in list(el.attrib.items()):
@@ -785,11 +1014,23 @@ class HtmlXmlTranslationHelper:
             raise ValueError("Translation unit count mismatch")  # noqa: TRY003, EM101
 
         tree = root.getroottree()
-        for ref, translated_core in zip(refs, translated_units, strict=True):
+        for ref, translated_unit in zip(refs, translated_units, strict=True):
             nodes = tree.xpath(ref.xpath)
             if not nodes:
                 continue
             el = nodes[0]
+
+            translated_core = self._restore_answers(translated_unit, ref.protected)
+            if translated_core is None:
+                # Keeping the source text keeps the answer the grader expects
+                logger.warning(
+                    "Translation dropped expected answer(s) %r at %s; keeping "
+                    "the source text. LLM output: %r",
+                    ref.protected,
+                    ref.xpath,
+                    translated_unit[:200],
+                )
+                continue
 
             if ref.kind == "text":
                 orig = el.text or ""
@@ -803,7 +1044,11 @@ class HtmlXmlTranslationHelper:
                 if ref.attr_name in el.attrib:
                     orig = el.attrib.get(ref.attr_name, "")
                     leading, _, trailing = self._split_preserve_outer_ws(orig)
-                    el.attrib[ref.attr_name] = f"{leading}{translated_core}{trailing}"
+                    value = f"{leading}{translated_core}{trailing}"
+                    if ref.attr_name == "options":
+                        self._set_dropdown_options(el, value)
+                    else:
+                        el.attrib[ref.attr_name] = value
             else:
                 continue
         return root
@@ -845,6 +1090,18 @@ class HtmlXmlTranslationHelper:
             encoding="unicode",
             method="xml" if self.is_xml else "html",
         )
+
+
+def keeps_markup_structure(source: str, candidate: str, *, is_xml: bool) -> bool:
+    """
+    Whether candidate differs from source only in text that translation may
+    change, so a validation pass can't drop an element or rewrite grading code.
+    """
+    helper = HtmlXmlTranslationHelper(is_xml=is_xml)
+    try:
+        return helper.locked_shape(source) == helper.locked_shape(candidate)
+    except (etree.LxmlError, ValueError):
+        return False
 
 
 def parse_glossary_text(glossary_text: str) -> dict[str, str]:

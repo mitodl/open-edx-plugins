@@ -25,7 +25,7 @@ from ol_openedx_course_translations.utils.benchmark import (
     Benchmark,
     BenchmarkError,
     read_benchmark,
-    units_and_elements,
+    translatable_units,
 )
 from ol_openedx_course_translations.utils.constants import (
     ENGLISH_LANGUAGE_CODE,
@@ -35,6 +35,7 @@ from ol_openedx_course_translations.utils.course_translations import (
     apply_format_attribute_mapping,
     get_srt_output_filename,
     get_translation_provider,
+    keeps_markup_structure,
     looks_like_markup,
     translate_policy_fields,
     update_video_xml_complete,
@@ -252,11 +253,16 @@ def translate_file_task(  # noqa: PLR0913, PLR0917, PLR0912, C901
 
             if validated_content is None:
                 pass
-            elif looks_like_markup(validated_content):
+            elif looks_like_markup(validated_content) and keeps_markup_structure(
+                translated_content,
+                validated_content,
+                is_xml=tag_handling_mode == "xml",
+            ):
                 translated_content = validated_content
             else:
                 msg = (
-                    "XML/HTML validation provider returned non-markup output for %s; "
+                    "XML/HTML validation provider returned output that is not "
+                    "markup or changes more than translatable text for %s; "
                     "keeping original translation. Response snippet: %r"
                 )
                 logger.warning(
@@ -426,12 +432,19 @@ def translate_info_updates_task(  # noqa: PLR0913, PLR0917, C901
                         str(e),
                     )
 
-                if validated_content and looks_like_markup(validated_content):
+                if (
+                    validated_content
+                    and looks_like_markup(validated_content)
+                    and keeps_markup_structure(
+                        translated_content, validated_content, is_xml=False
+                    )
+                ):
                     translated_content = validated_content
                 elif validated_content is not None:
                     logger.warning(
-                        "updates.items.json validation provider returned "
-                        "non-markup output for %s; keeping original translation. "
+                        "updates.items.json validation provider returned output "
+                        "that is not markup or changes more than translatable "
+                        "text for %s; keeping original translation. "
                         "Response snippet: %r",
                         updates_file_path_str,
                         validated_content[:500],
@@ -563,7 +576,7 @@ def benchmark_translate_task(_self, candidate_id, translator, target_language, r
         if not translated:
             msg = "provider returned nothing"
             raise RuntimeError(msg)  # noqa: TRY301
-        translated_units, _ = units_and_elements(translated)
+        translated_units = translatable_units(translated)
         if not translated_units:
             msg = f"provider returned no translatable units ({len(translated)} chars)"
             raise RuntimeError(msg)  # noqa: TRY301
@@ -627,13 +640,11 @@ def benchmark_validate_task(
         if not looks_like_markup(reviewed):
             msg = "validator returned no markup"
             raise RuntimeError(msg)  # noqa: TRY301
-        _, before_elements = units_and_elements(source_arm.translated_content)
-        _, after_elements = units_and_elements(reviewed)
-        if after_elements != before_elements:
-            msg = (
-                f"validator changed the markup structure "
-                f"({before_elements} elements in, {after_elements} out)"
-            )
+        # The same check production uses before keeping a validation
+        if not keeps_markup_structure(
+            source_arm.translated_content, reviewed, is_xml=False
+        ):
+            msg = "validator changed the markup structure"
             raise RuntimeError(msg)  # noqa: TRY301
     except TRANSIENT_PROVIDER_ERRORS:
         raise
