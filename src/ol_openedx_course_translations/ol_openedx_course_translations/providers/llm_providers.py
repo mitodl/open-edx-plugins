@@ -256,8 +256,9 @@ class LLMProvider(TranslationProvider):
 
     Important behavior:
     - For HTML/XML inputs, this class must NEVER send raw markup to the LLM.
-      It uses HtmlXmlTranslationHelper to extract safe, small units (text nodes and
-      allowlisted attribute VALUES), batch-translates them, and reinserts them into
+      It uses HtmlXmlTranslationHelper to extract safe, small units (text nodes,
+      allowlisted attribute VALUES and single dropdown options), batch-translates
+      them, and reinserts them into
       the existing DOM without changing structure.
     - For plain text inputs, it uses structured prompting with markers.
     """
@@ -1190,6 +1191,7 @@ class LLMProvider(TranslationProvider):
             "- DO NOT translate anything new\n"
             "- DO NOT change meaning, tone, or register\n"
             "- Only edit visible text nodes and approved user-facing attribute VALUES\n"
+            "- DO NOT change the options or correct attributes of <optioninput>\n"
             "- Attribute NAMES must never be changed\n\n"
             f"SOURCE LANGUAGE: {source_language_display_name} ({source_language})\n"
             f"TARGET LANGUAGE: {target_language_display_name} ({target_language})\n\n"

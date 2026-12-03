@@ -900,20 +900,25 @@ class HtmlXmlTranslationHelper:
         writes a word in a list differently from the same word alone ("avril"
         vs "Avril"), may reorder a list, and capa needs an exact match.
         """
-        source = self._dropdown_options(el) or []
+        source = self._dropdown_options(el)
+        if not source:
+            return
         options = [translated.get(i, option) for i, option in enumerate(source)]
-        if len(set(options)) < len(options):
+        # Escaped quotes read back the way capa's parse_options reads them
+        quoted = ("'" + option.replace("'", "\\'") + "'" for option in options)
+        rebuilt = f"({','.join(quoted)})"
+        # Read back as capa will: catches repeats and text the quoting can't
+        # carry (a trailing backslash, a literal &#39;)
+        if self._parse_options(rebuilt) != options:
             logger.warning(
-                "Keeping the source options of the dropdown at %s: two "
-                "translations came out the same: %r",
+                "Keeping the source options of the dropdown at %s: the "
+                "translations repeat or can't be written as options: %r",
                 el.getroottree().getpath(el),
                 options,
             )
             return
         el.set("correct", options[source.index(el.get("correct"))])
-        # Escaped quotes read back the way capa's parse_options reads them
-        quoted = ("'" + option.replace("'", "\\'") + "'" for option in options)
-        el.set("options", f"({','.join(quoted)})")
+        el.set("options", rebuilt)
 
     def extract_units(  # noqa: C901
         self, raw: str
@@ -987,11 +992,9 @@ class HtmlXmlTranslationHelper:
                 )
 
             if (options := self._dropdown_options(el)) is not None:
+                xpath = tree.getpath(el)
                 for index, option in enumerate(options):
-                    add_unit(
-                        option,
-                        _TranslationUnitRef("option", tree.getpath(el), option=index),
-                    )
+                    add_unit(option, _TranslationUnitRef("option", xpath, option=index))
             elif self._is_dropdown(el):
                 logger.warning(
                     "Keeping the source options of the dropdown at %s: they "
