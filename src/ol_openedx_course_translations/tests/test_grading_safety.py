@@ -189,6 +189,13 @@ def test_the_dropdown_and_grading_code_are_locked(candidate):
     assert not keeps_markup_structure(DROPDOWN, candidate, is_xml=True)
 
 
+def test_validation_may_still_fix_the_text_around_a_dropdown():
+    source = DROPDOWN.replace("<optionresponse>", "<optionresponse><p>Pick one.</p>")
+    validated = source.replace("Pick one.", "Choisissez.")
+
+    assert keeps_markup_structure(source, validated, is_xml=True)
+
+
 MONTHS = (
     "<problem><optionresponse>"
     "<optioninput options=\"('January','April','May')\" correct=\"April\"/>"
@@ -207,9 +214,14 @@ FRENCH = {"January": "janvier", "April": "avril", "May": "mai"}
             {**FRENCH, "April": "Avril"},
             "options=\"('janvier','Avril','mai')\" correct=\"Avril\"",
         ),
-        # An option left as it was keeps its source text
+        # An option sent back unchanged keeps its source text
         (
             {"January": "janvier", "May": "mai"},
+            "options=\"('janvier','April','mai')\" correct=\"April\"",
+        ),
+        # ... and so does one the LLM answers with nothing
+        (
+            {**FRENCH, "April": ""},
             "options=\"('janvier','April','mai')\" correct=\"April\"",
         ),
     ],
@@ -221,6 +233,15 @@ def test_each_option_is_translated_in_its_own_slot(translations, expected):
     # reorder them or write the answer differently
     assert units == ["January", "April", "May"]
     assert expected in translated
+
+
+def test_an_option_that_isnt_sent_keeps_its_source_text():
+    raw = MONTHS.replace("'April'", "'42'").replace('correct="April"', 'correct="42"')
+
+    units, translated = translate(raw, lambda unit: FRENCH[unit])
+
+    assert units == ["January", "May"]
+    assert "options=\"('janvier','42','mai')\" correct=\"42\"" in translated
 
 
 @pytest.mark.parametrize("answer", ["d'avril", "l'été", "students'", "'twas"])

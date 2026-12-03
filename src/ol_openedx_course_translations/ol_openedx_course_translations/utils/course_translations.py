@@ -903,7 +903,11 @@ class HtmlXmlTranslationHelper:
         source = self._dropdown_options(el)
         if not source:
             return
-        options = [translated.get(i, option) for i, option in enumerate(source)]
+        # An empty reply keeps that option's source text
+        options = [
+            t if (t := translated.get(i, "")).strip() else option
+            for i, option in enumerate(source)
+        ]
         # Escaped quotes read back the way capa's parse_options reads them
         quoted = ("'" + option.replace("'", "\\'") + "'" for option in options)
         rebuilt = f"({','.join(quoted)})"
@@ -995,12 +999,6 @@ class HtmlXmlTranslationHelper:
                 xpath = tree.getpath(el)
                 for index, option in enumerate(options):
                     add_unit(option, _TranslationUnitRef("option", xpath, option=index))
-            elif self._is_dropdown(el):
-                logger.warning(
-                    "Keeping the source options of the dropdown at %s: they "
-                    "repeat, can't be read, or don't include its correct answer",
-                    tree.getpath(el),
-                )
 
         return root, units, refs
 
@@ -1020,6 +1018,17 @@ class HtmlXmlTranslationHelper:
             raise ValueError("Translation unit count mismatch")  # noqa: TRY003, EM101
 
         tree = root.getroottree()
+        # Here, not in extract_units, so read-only extraction doesn't log it
+        for el in self._iter_elements(root):
+            if self._is_dropdown(el) and self._dropdown_options(el) is None:
+                logger.warning(
+                    "Keeping the source options of the dropdown at %s: they "
+                    "repeat, can't be read, or don't include its correct "
+                    "answer: options=%r correct=%r",
+                    tree.getpath(el),
+                    el.get("options"),
+                    el.get("correct"),
+                )
         dropdowns: dict[str, dict[int, str]] = {}
         for ref, translated_unit in zip(refs, translated_units, strict=True):
             nodes = tree.xpath(ref.xpath)
