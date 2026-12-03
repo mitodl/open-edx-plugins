@@ -223,20 +223,46 @@ def test_each_option_is_translated_in_its_own_slot(translations, expected):
     assert expected in translated
 
 
-def test_an_option_with_an_apostrophe_reads_back_as_capa_reads_it():
+@pytest.mark.parametrize("answer", ["d'avril", "l'été", "students'", "'twas"])
+def test_an_option_with_an_apostrophe_reads_back_as_capa_reads_it(answer):
     helper = HtmlXmlTranslationHelper(is_xml=True)
     root, units, refs = helper.extract_units(MONTHS)
     root = helper.apply_translations(
-        root, refs, [{**FRENCH, "April": "d'avril"}[unit] for unit in units]
+        root, refs, [{**FRENCH, "April": answer}[unit] for unit in units]
     )
     dropdown = root.find(".//optioninput")
 
-    assert dropdown.get("correct") == "d'avril"
+    assert dropdown.get("correct") == answer
     assert helper._parse_options(dropdown.get("options")) == [  # noqa: SLF001
         "janvier",
-        "d'avril",
+        answer,
         "mai",
     ]
+
+
+@pytest.mark.parametrize("answer", ["C:\\", "l&#39;eau", "mai"])
+def test_options_that_cant_be_written_back_keep_the_source(answer, caplog):
+    # A trailing backslash or a literal &#39; can't be quoted the way capa
+    # reads options; "mai" would repeat another option
+    _, translated = translate(MONTHS, lambda unit: {**FRENCH, "April": answer}[unit])
+
+    assert "options=\"('January','April','May')\" correct=\"April\"" in translated
+    assert "Keeping the source options" in caplog.text
+
+
+def test_two_dropdowns_in_one_problem_each_keep_their_own_answer():
+    raw = MONTHS.replace(
+        "</optionresponse>",
+        "</optionresponse><optionresponse><optioninput "
+        "options=\"('Yes','No')\" correct=\"No\"/></optionresponse>",
+    )
+
+    _, translated = translate(
+        raw, lambda unit: {**FRENCH, "Yes": "Oui", "No": "Non"}[unit]
+    )
+
+    assert "options=\"('janvier','avril','mai')\" correct=\"avril\"" in translated
+    assert "options=\"('Oui','Non')\" correct=\"Non\"" in translated
 
 
 REPEATED = (
@@ -262,7 +288,7 @@ def test_a_dropdown_kept_in_the_source_language_is_logged(source, caplog):
     assert "Keeping the source options" in caplog.text
 
 
-def test_validation_keeps_a_dropdown_that_cant_be_matched_by_position():
+def test_validation_cant_move_the_answer_of_a_repeated_dropdown():
     # capa grades the source, so a validator can't move its answer either
     validated = REPEATED.replace('correct="yes"', 'correct="no"')
 
