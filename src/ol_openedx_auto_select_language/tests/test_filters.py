@@ -357,10 +357,13 @@ def test_applying_twice_does_not_stack_wrappers(mocker, settings):
 def test_real_video_block_is_not_dirtied(mocker, settings):
     """The instance override must not mark the real XBlock dirty."""
     from opaque_keys.edx.locator import CourseLocator  # noqa: PLC0415
+    from xblock.core import XBlock  # noqa: PLC0415
     from xblock.field_data import DictFieldData  # noqa: PLC0415
     from xblock.fields import ScopeIds  # noqa: PLC0415
     from xmodule.tests import get_test_descriptor_system  # noqa: PLC0415
-    from xmodule.video_block.video_block import VideoBlock  # noqa: PLC0415
+
+    # Whichever class this release registers: xmodule's on ulmo, xblock_video's after
+    VideoBlock = XBlock.load_class("video")
 
     settings.ENABLE_AUTO_LANGUAGE_SELECTION = True
     _patch_course_language(mocker, "es")
