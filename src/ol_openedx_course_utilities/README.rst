@@ -1,15 +1,10 @@
-OL Open edX Video Thumbnail Copy
-================================
+OL Open edX Course Utilities
+============================
 
-An Open edX CMS plugin that copies a course's video thumbnails from another
-Open edX instance's storage after the course was moved over with Studio
-export/import.
+A set of Open edX CMS management commands for working with courses.
 
-Course export only carries each thumbnail's storage key
-(``video-images/<uuid>.png``), not the image. Import creates the edx-val
-``VideoImage`` rows with those keys, but the files stay in the source
-instance's bucket, so thumbnails are broken on the target. This plugin
-downloads the missing files and saves them under the same keys.
+This plugin is for course commands that have no models or settings of their
+own. A command that needs either belongs in its own plugin.
 
 Version Compatibility
 ---------------------
@@ -29,10 +24,22 @@ Installation required in:
 
 * CMS
 
-Usage
------
+Commands
+--------
 
-Run on the target instance after importing the course, passing the public
+copy_video_thumbnails
+~~~~~~~~~~~~~~~~~~~~~
+
+Copies a course's video thumbnails from another Open edX instance's storage
+after the course was moved over with Studio export/import.
+
+Course export only carries each thumbnail's storage key
+(``video-images/<uuid>.png``), not the image. Import creates the edx-val
+``VideoImage`` rows with those keys, but the files stay in the source
+instance's bucket, so thumbnails are broken on the target. This command
+downloads the missing files and saves them under the same keys.
+
+Run it on the target instance after importing the course, passing the public
 base URL of the source instance's media storage:
 
 .. code-block:: bash
@@ -53,6 +60,7 @@ For each thumbnail key of the course the command prints one line:
   (usually a wrong base URL), or storage rejected the key. Nothing is saved
   and the other keys still run.
 
-If the course has no thumbnails at all it says so, which usually means the
-course key isn't the one on this instance. It is safe to run again, for
-example after a re-import.
+If any key is missing, the command ends with a ``CommandError`` (exit status
+1) once every key has been tried. If the course has no thumbnails at all it
+says so, which usually means the course key isn't the one on this instance.
+It is safe to run again, for example after a re-import.

@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 import requests
 from django.core.files.base import ContentFile
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from edxval.models import VideoImage
 from edxval.utils import get_video_image_storage
 
@@ -33,19 +33,29 @@ class Command(BaseCommand):
         keys = sorted({name for name in names if name})
         if not keys:
             self.stderr.write(f"No video thumbnails found for {course_key}")
+        missing = 0
         for key in keys:
             try:
-                self.copy_thumbnail(storage, key, source_base_url)
+                copied = self.copy_thumbnail(storage, key, source_base_url)
             except Exception as exc:  # noqa: BLE001
                 # Keep going: a key that always fails (e.g. one storage rejects)
                 # would otherwise block every key after it on each re-run.
                 self.stderr.write(f"missing {key}: {exc!r}")
+                copied = False
+            if not copied:
+                missing += 1
+        if missing:
+            msg = f"{missing} of {len(keys)} thumbnails could not be copied"
+            raise CommandError(msg)
 
     def copy_thumbnail(self, storage, key, source_base_url):
-        """Download one thumbnail and save it under the same key, unless present."""
+        """Download one thumbnail and save it under the same key, unless present.
+
+        Return whether the key is now in local storage.
+        """
         if storage.exists(key):
             self.stdout.write(f"skipped {key}")
-            return
+            return True
         url = f"{source_base_url.rstrip('/')}/{quote(key)}"
         response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
         content_type = response.headers.get("Content-Type", "")
@@ -53,7 +63,6 @@ class Command(BaseCommand):
         if response.ok and content_type.startswith("image/"):
             storage.save(key, ContentFile(response.content))
             self.stdout.write(f"copied {key}")
-        else:
-            self.stderr.write(
-                f"missing {key}: HTTP {response.status_code} {content_type}"
-            )
+            return True
+        self.stderr.write(f"missing {key}: HTTP {response.status_code} {content_type}")
+        return False

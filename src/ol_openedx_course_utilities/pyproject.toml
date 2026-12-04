@@ -1,7 +1,7 @@
 [project]
-name = "ol-openedx-video-thumbnail-copy"
+name = "ol-openedx-course-utilities"
 version = "0.1.0"
-description = "An Open edX plugin to copy a course's video thumbnails from another Open edX instance's storage after course import."
+description = "Open edX CMS management commands for courses that have no models or settings of their own."
 authors = [
   {name = "MIT Office of Digital Learning"}
 ]
@@ -14,21 +14,21 @@ dependencies = [
 ]
 
 [project.entry-points."cms.djangoapp"]
-ol_openedx_video_thumbnail_copy = "ol_openedx_video_thumbnail_copy.apps:OLOpenEdxVideoThumbnailCopyConfig"
+ol_openedx_course_utilities = "ol_openedx_course_utilities.apps:OLOpenEdxCourseUtilitiesConfig"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["ol_openedx_video_thumbnail_copy"]
+packages = ["ol_openedx_course_utilities"]
 include = [
-  "ol_openedx_video_thumbnail_copy/**/*.py",
+  "ol_openedx_course_utilities/**/*.py",
 ]
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "ol_openedx_video_thumbnail_copy/**/*",
+  "ol_openedx_course_utilities/**/*",
   "README.rst",
   "CHANGELOG.rst",
   "pyproject.toml",

@@ -7,7 +7,7 @@ import responses
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.base import ContentFile
 from django.core.files.storage import InMemoryStorage
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from edxval.models import CourseVideo, Video, VideoImage
 
 COMMAND = "copy_video_thumbnails"
@@ -21,7 +21,7 @@ def storage(mocker):
     """Swap edx-val's image storage for an in-memory one."""
     in_memory = InMemoryStorage()
     mocker.patch(
-        "ol_openedx_video_thumbnail_copy.management.commands."
+        "ol_openedx_course_utilities.management.commands."
         "copy_video_thumbnails.get_video_image_storage",
         return_value=in_memory,
     )
@@ -35,10 +35,17 @@ def make_image(edx_video_id, name):
     VideoImage.create_or_update(course_video, file_name=name)
 
 
-def run_command():
-    """Run the command and return its stdout and stderr."""
+def run_command(missing=0):
+    """Run the command and return its stdout and stderr.
+
+    With ``missing``, expect it to end in a CommandError naming that many keys.
+    """
     out, err = StringIO(), StringIO()
-    call_command(COMMAND, COURSE_ID, BASE, stdout=out, stderr=err)
+    if missing:
+        with pytest.raises(CommandError, match=rf"^{missing} of \d+ thumbnails"):
+            call_command(COMMAND, COURSE_ID, BASE, stdout=out, stderr=err)
+    else:
+        call_command(COMMAND, COURSE_ID, BASE, stdout=out, stderr=err)
     return out.getvalue(), err.getvalue()
 
 
@@ -87,11 +94,14 @@ def test_skips_existing_without_request(storage):
     ],
 )
 def test_failed_or_non_image_response_is_not_saved(storage, source):
-    """Nothing is saved, so a later run with the right URL still copies it."""
+    """Nothing is saved, so a later run with the right URL still copies it.
+
+    The command still fails, so a missing thumbnail isn't mistaken for success.
+    """
     make_image("vid-1", "video-images/a.png")
     responses.get(BASE + "video-images/a.png", **source)
 
-    _, err = run_command()
+    _, err = run_command(missing=1)
 
     assert not storage.exists("video-images/a.png")
     assert "missing video-images/a.png" in err
@@ -113,7 +123,7 @@ def test_error_on_one_key_does_not_stop_the_rest(storage, mocker):
 
     mocker.patch.object(storage, "exists", side_effect=exists)
 
-    out, err = run_command()
+    out, err = run_command(missing=1)
 
     assert "missing video-images/../../x.png" in err
     assert "copied video-images/ok.png" in out

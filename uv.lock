@@ -22,6 +22,7 @@ members = [
     "ol-openedx-course-structure-api",
     "ol-openedx-course-sync",
     "ol-openedx-course-translations",
+    "ol-openedx-course-utilities",
     "ol-openedx-events-handler",
     "ol-openedx-feedback",
     "ol-openedx-git-auto-export",
@@ -31,7 +32,6 @@ members = [
     "ol-openedx-rapid-response-reports",
     "ol-openedx-sentry",
     "ol-openedx-uai-content-customization",
-    "ol-openedx-video-thumbnail-copy",
     "ol-social-auth",
     "open-edx-plugins",
     "openedx-companion-auth",
@@ -2654,6 +2654,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "ol-openedx-course-utilities"
+version = "0.1.0"
+source = { editable = "src/ol_openedx_course_utilities" }
+dependencies = [
+    { name = "django" },
+    { name = "requests" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "django", specifier = ">=5.2" },
+    { name = "requests" },
+]
+
+[[package]]
 name = "ol-openedx-events-handler"
 version = "0.6.1"
 source = { editable = "src/ol_openedx_events_handler" }
@@ -2845,21 +2860,6 @@ requires-dist = [
     { name = "django", specifier = ">=5.2" },
     { name = "edx-django-utils", specifier = ">=8.0.0" },
     { name = "edx-opaque-keys" },
-    { name = "requests" },
-]
-
-[[package]]
-name = "ol-openedx-video-thumbnail-copy"
-version = "0.1.0"
-source = { editable = "src/ol_openedx_video_thumbnail_copy" }
-dependencies = [
-    { name = "django" },
-    { name = "requests" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "django", specifier = ">=5.2" },
     { name = "requests" },
 ]
 
