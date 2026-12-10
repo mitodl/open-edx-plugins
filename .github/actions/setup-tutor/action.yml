@@ -94,10 +94,13 @@ runs:
       # from git main instead pins its own upcoming release branch, not
       # edx-platform master, so pin that leg or the image's baked dependencies
       # drift from the mounted code. Also renders env/, read by the test step.
+      # An empty MONGODB_PASSWORD turns off the MongoDB auth Tutor enabled in
+      # overhangio/tutor#1568: edx-platform test settings connect without
+      # credentials. Tutor releases before it already default to "".
       if [[ "$tutor_from_main" == true ]]; then
-        tutor config save --set OPENEDX_COMMON_VERSION="$EDX_BRANCH"
+        tutor config save --set OPENEDX_COMMON_VERSION="$EDX_BRANCH" --set MONGODB_PASSWORD=  # pragma: allowlist secret
       else
-        tutor config save
+        tutor config save --set MONGODB_PASSWORD=  # pragma: allowlist secret
       fi
 
       openedx_dev_image="$(tutor config printvalue DOCKER_IMAGE_OPENEDX_DEV)"
