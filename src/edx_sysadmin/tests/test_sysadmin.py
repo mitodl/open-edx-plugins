@@ -296,6 +296,25 @@ class TestSysAdminMongoCourseImport(SysadminBaseTestCase):
 
         CourseGitLog.objects.all().delete()
 
+    def test_anonymous_user_redirected(self):
+        """
+        Logged-out users are sent to /404 instead of raising a 500.
+        """
+        for url in (
+            reverse("sysadmin:sysadmin"),
+            reverse("sysadmin:courses"),
+            reverse("sysadmin:gitimport"),
+            reverse("sysadmin:gitlogs"),
+            reverse(
+                "sysadmin:gitlogs_detail",
+                kwargs={"course_id": "course-v1:MITx+edx4edx+edx4edx"},
+            ),
+            reverse("sysadmin:users"),
+        ):
+            response = self.client.get(url)
+            assert response.status_code == 302, url  # noqa: PLR2004
+            assert response.url == "/404", url
+
     def test_gitlog_courseteam_access(self):
         """
         Ensure course team users are allowed to access only their own course.
