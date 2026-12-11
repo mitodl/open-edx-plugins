@@ -1165,7 +1165,7 @@ wheels = [
 
 [[package]]
 name = "edx-sysadmin"
-version = "0.5.1"
+version = "0.5.2"
 source = { editable = "src/edx_sysadmin" }
 dependencies = [
     { name = "certifi" },
