@@ -18,7 +18,11 @@ from litellm import BadRequestError, RateLimitError, completion
 from litellm.utils import UnsupportedParamsError
 from openai import APIError
 
-from ol_openedx_course_translations.utils.constants import ANSWER_PLACEHOLDER
+from ol_openedx_course_translations.utils.constants import (
+    ANSWER_PLACEHOLDER,
+    MIN_SENTENCE_SUBTITLE_BATCH,
+    SENTENCE_END,
+)
 from ol_openedx_course_translations.utils.quality_report import Rating
 
 from .base import TranslationProvider
@@ -53,6 +57,56 @@ TRANSLATION_MARKER_START = ":::TRANSLATION_START:::"
 TRANSLATION_MARKER_END = ":::TRANSLATION_END:::"
 
 MAX_CHUNK_RETRIES = 3
+
+
+# Rules 3-6 of the subtitle prompt. The cue-level rules translate each cue on
+# its own; the sentence-level rules translate whole sentences that span cues
+# and split them back over the same IDs, so word order follows the target
+# language and the result can also be read aloud as a dub.
+CUE_LEVEL_SUBTITLE_RULES = (
+    "3. Each Target must translate ONLY its corresponding Source.\n"
+    "4. Do NOT merge or shift content between IDs.\n"
+    "5. If Source is a single word (e.g., 'Perfect.'), "
+    "Target must be just that word translated.\n"
+    "6. If Source is a sentence fragment, Target must be a fragment.\n"
+)
+SENTENCE_LEVEL_SUBTITLE_RULES = (
+    "3. A sentence often spans several consecutive Sources. Translate each whole "
+    "sentence naturally, with the word order of the target language, then split "
+    "that translation across the same IDs in speaking order.\n"
+    "4. Content may move between IDs of the SAME sentence, never into another "
+    "sentence's IDs.\n"
+    "5. Split only at natural phrase breaks, never inside a word or term. Every "
+    "Target gets some text, roughly in proportion to its Source's length.\n"
+    "6. End a Target with sentence-final punctuation only where its sentence "
+    "ends.\n"
+)
+
+
+def sentence_level_subtitles_enabled() -> bool:
+    """Whether subtitles are translated a whole sentence at a time."""
+    return getattr(settings, "COURSE_TRANSLATIONS_SENTENCE_LEVEL_SUBTITLES", True)
+
+
+def subtitle_batch_end(
+    subtitle_list: list[srt.Subtitle], start: int, batch_size: int
+) -> int:
+    """
+    Return the index one past the last cue of the batch starting at ``start``.
+
+    With sentence-level subtitles the batch is cut back to the last cue that
+    ends a sentence, so no sentence is split between two LLM calls. If no cue
+    in the batch ends a sentence (e.g. captions without punctuation), the batch
+    is cut at ``batch_size`` anyway.
+    """
+    end = min(start + batch_size, len(subtitle_list))
+    if end == len(subtitle_list) or not sentence_level_subtitles_enabled():
+        return end
+    for index in range(end - 1, start - 1, -1):
+        if SENTENCE_END.search((subtitle_list[index].content or "").strip()):
+            return index + 1
+    return end
+
 
 # Validation reviews a whole document in one call, so it needs a longer timeout
 VALIDATION_TIMEOUT = 90
@@ -368,6 +422,11 @@ class LLMProvider(TranslationProvider):
             )
         )
 
+        rules = (
+            SENTENCE_LEVEL_SUBTITLE_RULES
+            if sentence_level_subtitles_enabled()
+            else CUE_LEVEL_SUBTITLE_RULES
+        )
         # V1
         system_prompt = (
             f"You are a professional subtitle translator. "
@@ -381,11 +440,7 @@ class LLMProvider(TranslationProvider):
             "CRITICAL RULES:\n"
             "1. Fill in EVERY Target [ID] line with the translation.\n"
             "2. Wrap ALL translations in <srt_text></srt_text> tags.\n"
-            "3. Each Target must translate ONLY its corresponding Source.\n"
-            "4. Do NOT merge or shift content between IDs.\n"
-            "5. If Source is a single word (e.g., 'Perfect.'), "
-            "Target must be just that word translated.\n"
-            "6. If Source is a sentence fragment, Target must be a fragment.\n"
+            f"{rules}"
             "7. Keep proper nouns, brand names, and acronyms unchanged.\n"
             "8. Maintain 1:1 mapping - every Source gets exactly one Target.\n"
             f"{self._extra_subtitle_rules()}"
@@ -954,9 +1009,10 @@ class LLMProvider(TranslationProvider):
                 has_blanks = False
 
                 while current_index < len(subtitle_list):
-                    subtitle_batch = subtitle_list[
-                        current_index : current_index + batch_size
-                    ]
+                    batch_end = subtitle_batch_end(
+                        subtitle_list, current_index, batch_size
+                    )
+                    subtitle_batch = subtitle_list[current_index:batch_end]
                     system_prompt = self._get_subtitle_system_prompt(
                         target_language,
                         glossary_directory,
@@ -988,7 +1044,7 @@ class LLMProvider(TranslationProvider):
                         )
 
                     translated_subtitle_list.extend(translated_batch)
-                    current_index += batch_size
+                    current_index = batch_end
 
                 # If no blanks, we're done
                 if not has_blanks:
@@ -1001,7 +1057,7 @@ class LLMProvider(TranslationProvider):
                 )
 
                 if attempt < max_attempts:
-                    batch_size = max(1, batch_size // 2)
+                    batch_size = self._smaller_subtitle_batch(batch_size)
                     logger.warning(
                         "  %d 2 blank cues detected in a row: %s. Reducing batch size to %d...",
                         len(blank_cue_indices),
@@ -1028,7 +1084,7 @@ class LLMProvider(TranslationProvider):
                 is_context_error = any(kw in error_message for kw in LLM_ERROR_KEYWORDS)
 
                 if is_context_error and attempt < max_attempts:
-                    batch_size = max(1, batch_size // 2)
+                    batch_size = self._smaller_subtitle_batch(batch_size)
                     logger.warning(
                         "  Error: %s. Reducing batch size to %d and retrying...",
                         llm_error,
@@ -1039,6 +1095,21 @@ class LLMProvider(TranslationProvider):
                     raise
 
         return translated_subtitle_list
+
+    @staticmethod
+    def _smaller_subtitle_batch(batch_size: int) -> int:
+        """
+        Halve a subtitle batch for a retry.
+
+        Sentence-level batches stop at MIN_SENTENCE_SUBTITLE_BATCH, since a
+        whole sentence no longer fits in fewer cues.
+        """
+        floor = (
+            min(batch_size, MIN_SENTENCE_SUBTITLE_BATCH)
+            if sentence_level_subtitles_enabled()
+            else 1
+        )
+        return max(floor, batch_size // 2)
 
     def translate_text(
         self,
@@ -1614,7 +1685,7 @@ class GeminiProvider(LLMProvider):
 
         Args:
             primary_api_key: Gemini API key
-            model_name: Gemini model name (e.g., "gemini-3-pro-preview")
+            model_name: Gemini model name (e.g., "gemini-3.1-pro-preview")
 
         Raises:
             ValueError: If model_name is not provided

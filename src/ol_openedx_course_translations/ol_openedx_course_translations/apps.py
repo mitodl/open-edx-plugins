@@ -31,3 +31,9 @@ class OLOpenedXCourseTranslationsConfig(AppConfig):
             },
         },
     }
+
+    def ready(self):
+        """Register the dubbing Celery tasks, which live outside tasks.py."""
+        from ol_openedx_course_translations.dubbing import (  # noqa: F401, PLC0415
+            tasks,
+        )

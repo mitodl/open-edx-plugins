@@ -32,6 +32,7 @@ from ol_openedx_course_translations.utils.constants import (
     XML_FORMAT_ATTR,
 )
 from ol_openedx_course_translations.utils.course_translations import (
+    LanguageCode,
     apply_format_attribute_mapping,
     get_srt_output_filename,
     get_translation_provider,
@@ -160,8 +161,13 @@ def translate_file_task(  # noqa: PLR0913, PLR0917, PLR0912, C901
         if file_path.suffix == ".srt":
             provider = get_translation_provider(srt_provider_name, srt_model)
 
-            source_lang_pattern = f"-{source_language}.srt"
-            if not file_path.name.endswith(source_lang_pattern):
+            # The command names source files with the BCP47 code; accept the
+            # raw code too, so the two can never disagree (zh_HANS vs zh-Hans).
+            source_suffixes = {
+                f"-{source_language}.srt",
+                f"-{LanguageCode(source_language).to_bcp47()}.srt",
+            }
+            if not file_path.name.endswith(tuple(source_suffixes)):
                 return {
                     "status": "skipped",
                     "file": file_path_str,

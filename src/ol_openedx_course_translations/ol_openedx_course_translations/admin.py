@@ -1,13 +1,28 @@
 """Django admin configuration for course translations plugin."""
 
+from collections import Counter
 from statistics import fmean
 
-from django.contrib import admin
+from django.conf import settings
+from django.contrib import admin, messages
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
+from ol_openedx_course_translations.dubbing.api import (
+    DubbingError,
+    check_dubbable,
+    course_language,
+    requeue_stuck_or_failed,
+)
+from ol_openedx_course_translations.dubbing.conf import dubbing_settings
+from ol_openedx_course_translations.dubbing.tasks import (
+    dub_course_videos_task,
+    swap_dubbed_videos_task,
+)
 from ol_openedx_course_translations.models import (
     CourseTranslationLog,
+    DubbedVideo,
+    DubbedVideoSwap,
     TranslationBenchmark,
     TranslationBenchmarkCandidate,
 )
@@ -151,7 +166,50 @@ def _initial_scoring(scoring_rows, overalls_by_judge, ratings, ranked):
     )
 
 
-@admin.register(CourseTranslationLog)
+def _dubbing_problem(run, *, need_voice: bool) -> str | None:
+    """Say why a run cannot be dubbed or swapped, so the admin sees it."""
+    try:
+        if need_voice:
+            check_dubbable(run)
+        else:
+            course_language(run)
+    except DubbingError as error:
+        return str(error)
+    return None
+
+
+def _queue_for_target_runs(  # noqa: PLR0913
+    modeladmin, request, queryset, task, label, *, precheck=False, **kwargs
+):
+    """Queue ``task`` once per distinct target run of the selected logs."""
+    # These tasks only queue dubs or rewrite blocks (seconds); on the dubbing
+    # queue they would wait behind every dub queued ahead of them.
+    queue = dubbing_settings()["poll_queue"]
+    runs = {log.target_course_key for log in queryset}
+    if None in runs:
+        runs.discard(None)
+        modeladmin.message_user(
+            request,
+            "Some logs name no target run (older runs) and were skipped.",
+            messages.WARNING,
+        )
+    for run in sorted(runs, key=str):
+        problem = precheck and _dubbing_problem(
+            run, need_voice=task is dub_course_videos_task
+        )
+        if problem:
+            modeladmin.message_user(request, f"{run}: {problem}", messages.ERROR)
+            runs.discard(run)
+            continue
+        task.apply_async(args=[str(run)], kwargs=kwargs, queue=queue)
+    if runs:
+        modeladmin.message_user(
+            request,
+            f"Queued {label} for: {', '.join(sorted(map(str, runs)))}. "
+            "Progress is on the Dubbed videos page and in the worker logs.",
+        )
+
+
 class CourseTranslationLogAdmin(admin.ModelAdmin):
     """Admin interface for CourseTranslationLog model."""
 
@@ -173,6 +231,49 @@ class CourseTranslationLogAdmin(admin.ModelAdmin):
         "command_stats",
     )
     search_fields = ("source_course_id",)
+    actions = ("dub_videos", "redub_stale_videos", "swap_in_dubs", "undo_dub_swap")
+
+    @admin.action(description="Dub the target run's videos", permissions=("change",))
+    def dub_videos(self, request, queryset):
+        """Queue dubs for videos with no dub or a failed one (stale ones need force)."""
+        _queue_for_target_runs(
+            self, request, queryset, dub_course_videos_task, "dubbing", precheck=True
+        )
+
+    @admin.action(
+        description="Dub the target run's videos, re-dubbing stale ones",
+        permissions=("change",),
+    )
+    def redub_stale_videos(self, request, queryset):
+        """Queue dubs, also re-dubbing dubs made from an older transcript."""
+        _queue_for_target_runs(
+            self,
+            request,
+            queryset,
+            dub_course_videos_task,
+            "re-dubbing",
+            precheck=True,
+            force=True,
+        )
+
+    @admin.action(
+        description="Swap the target run's videos to their dubs",
+        permissions=("change",),
+    )
+    def swap_in_dubs(self, request, queryset):
+        """Queue the swap to ready dubs."""
+        _queue_for_target_runs(
+            self, request, queryset, swap_dubbed_videos_task, "swap", precheck=True
+        )
+
+    @admin.action(
+        description="Undo the dub swap on the target run", permissions=("change",)
+    )
+    def undo_dub_swap(self, request, queryset):
+        """Queue restoring the source videos."""
+        _queue_for_target_runs(
+            self, request, queryset, swap_dubbed_videos_task, "undo", undo=True
+        )
 
 
 class TranslationBenchmarkCandidateInline(admin.TabularInline):
@@ -208,7 +309,6 @@ class TranslationBenchmarkCandidateInline(admin.TabularInline):
         return candidate.validator or "none"
 
 
-@admin.register(TranslationBenchmark)
 class TranslationBenchmarkAdmin(admin.ModelAdmin):
     """One benchmark run and how its candidates placed: deletable, never editable."""
 
@@ -324,3 +424,65 @@ class TranslationBenchmarkAdmin(admin.ModelAdmin):
             )
         sections.append(_HOW_IT_WORKS)
         return format_html_join("", "{}", ((section,) for section in sections))
+
+
+class DubbedVideoAdmin(admin.ModelAdmin):
+    """Dubs and their status: produced by tasks, never edited by hand."""
+
+    list_display = (
+        "source_edx_video_id",
+        "language",
+        "status",
+        "version",
+        "source_kind",
+        "characters",
+        "updated_at",
+    )
+    list_filter = ("language", "status", "source_kind")
+    search_fields = ("source_edx_video_id", "dubbed_edx_video_id")
+    readonly_fields = [f.name for f in DubbedVideo._meta.fields]  # noqa: SLF001
+    actions = ("redub",)
+
+    def has_add_permission(self, request):  # noqa: ARG002
+        """Deny adding: dubs are created by the dub command or action."""
+        return False
+
+    def has_delete_permission(self, request, obj=None):  # noqa: ARG002
+        """Deny deleting: blocks may still point at the dub's VAL video."""
+        return False
+
+    @admin.action(
+        description="Re-dub the selected dubs (new speech is paid for)",
+        permissions=("change",),
+    )
+    def redub(self, request, queryset):
+        """Re-queue the selected dubs; transcoding ones get a fresh poll."""
+        outcomes = Counter(requeue_stuck_or_failed(dub) for dub in queryset)
+        self.message_user(request, f"Re-dub: {dict(outcomes)}")
+
+
+class DubbedVideoSwapAdmin(admin.ModelAdmin):
+    """Blocks switched to a dub, with their saved settings for undo."""
+
+    list_display = ("usage_key", "course_id", "dubbed_video", "active", "created_at")
+    list_filter = ("active",)
+    list_select_related = ("dubbed_video",)
+    search_fields = ("course_id", "usage_key")
+    readonly_fields = [f.name for f in DubbedVideoSwap._meta.fields]  # noqa: SLF001
+
+    def has_add_permission(self, request):  # noqa: ARG002
+        """Deny adding: swaps are made by the swap command or action."""
+        return False
+
+    def has_delete_permission(self, request, obj=None):  # noqa: ARG002
+        """Deny deleting: it would drop the settings undo restores."""
+        return False
+
+
+# Admin actions here publish course content and queue CMS tasks, so the pages
+# exist only in Studio's admin.
+if getattr(settings, "SERVICE_VARIANT", None) == "cms":
+    admin.site.register(CourseTranslationLog, CourseTranslationLogAdmin)
+    admin.site.register(TranslationBenchmark, TranslationBenchmarkAdmin)
+    admin.site.register(DubbedVideo, DubbedVideoAdmin)
+    admin.site.register(DubbedVideoSwap, DubbedVideoSwapAdmin)

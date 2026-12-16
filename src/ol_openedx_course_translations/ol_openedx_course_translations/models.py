@@ -1,7 +1,20 @@
 """Models for course translations plugin"""
 
+import re
+import uuid
+
 from django.db import models
-from opaque_keys.edx.django.models import CourseKeyField
+from opaque_keys import InvalidKeyError
+from opaque_keys.edx.django.models import CourseKeyField, UsageKeyField
+from opaque_keys.edx.keys import CourseKey
+
+
+def new_video_id() -> str:
+    """Return a fresh VAL video id for a dub."""
+    return str(uuid.uuid4())
+
+
+TARGET_COURSE_STAT = re.compile(r"^Target course: (\S+)$", re.MULTILINE)
 
 
 class CourseTranslationLog(models.Model):
@@ -55,6 +68,18 @@ class CourseTranslationLog(models.Model):
             f"{self.source_course_id} "
             f"({self.source_course_language} → {self.target_course_language})"
         )
+
+    @property
+    def target_course_key(self) -> CourseKey | None:
+        """The translated course run, read from the command stats."""
+        # The command appends this line last; earlier lines carry file names.
+        matches = TARGET_COURSE_STAT.findall(self.command_stats or "")
+        if not matches:
+            return None
+        try:
+            return CourseKey.from_string(matches[-1])
+        except InvalidKeyError:
+            return None
 
 
 class TranslationBenchmark(models.Model):
@@ -212,3 +237,123 @@ class TranslationBenchmarkScore(models.Model):
     def __str__(self):
         """Return a string representation of the score."""
         return f"{self.judge} on {self.candidate}"
+
+
+class DubbedVideo(models.Model):
+    """
+    A dubbed copy of a source VAL video in one language.
+
+    The dub is its own VAL video, so it is reused by every course run that
+    uses the source video. This table is the only record of which video a
+    dub belongs to.
+    """
+
+    class Status(models.TextChoices):
+        """Where the dub is in its pipeline."""
+
+        PENDING = "pending", "Pending"
+        SPEAKING = "speaking", "Generating speech"
+        TRANSCODING = "transcoding", "Transcoding"
+        READY = "ready", "Ready"
+        FAILED = "failed", "Failed"
+
+    class SourceKind(models.TextChoices):
+        """Which copy of the source video MediaConvert read."""
+
+        OVS_ORIGINAL = "ovs_original", "OVS original upload"
+        DESKTOP_MP4 = "desktop_mp4", "desktop_mp4 URL"
+
+    source_edx_video_id = models.CharField(max_length=100, db_index=True)
+    language = models.CharField(
+        max_length=16, help_text="BCP47 language code, e.g. 'zh-Hans'"
+    )
+    dubbed_edx_video_id = models.CharField(
+        max_length=100,
+        unique=True,
+        default=new_video_id,
+        help_text="VAL id of the dub; created in VAL by the first dub",
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    version = models.PositiveIntegerField(
+        default=0,
+        help_text=(
+            "Bumped just before a (re-)dub submits its job; names the storage folder"
+        ),
+    )
+    live_version = models.PositiveIntegerField(
+        null=True, blank=True, help_text="Version VAL currently points at"
+    )
+    source_kind = models.CharField(
+        max_length=16, choices=SourceKind.choices, blank=True
+    )
+    srt_sha256 = models.CharField(
+        max_length=64, blank=True, help_text="Hash of the transcript this dub spoke"
+    )
+    redub_after_job = models.BooleanField(
+        default=False,
+        help_text="A forced re-dub arrived mid-job; re-dub if the transcript changed",
+    )
+    tts_model = models.CharField(max_length=100, blank=True)
+    voice = models.CharField(max_length=100, blank=True)
+    characters = models.PositiveIntegerField(
+        default=0, help_text="Characters sent to TTS, for cost tracking"
+    )
+    metrics = models.JSONField(default=dict, blank=True)
+    dubbed_transcript = models.TextField(
+        blank=True, help_text="Retimed SRT, written to VAL when the dub is ready"
+    )
+    mediaconvert_job_id = models.CharField(max_length=64, blank=True)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        """Meta options for DubbedVideo."""
+
+        app_label = "ol_openedx_course_translations"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source_edx_video_id", "language"],
+                name="unique_dub_per_video_and_language",
+            )
+        ]
+
+    def __str__(self):
+        """Return a string representation of the dub."""
+        return f"{self.source_edx_video_id} ({self.language}, {self.status})"
+
+
+class DubbedVideoSwap(models.Model):
+    """
+    A video block switched to a dub, with what it had before for undo.
+
+    Re-importing the course (re-translation) brings the source video back,
+    so swap_course replaces each block's saved row after every import.
+    """
+
+    course_id = CourseKeyField(max_length=255, db_index=True)
+    usage_key = UsageKeyField(max_length=255, unique=True)
+    dubbed_video = models.ForeignKey(
+        DubbedVideo, on_delete=models.PROTECT, related_name="swaps"
+    )
+    old_edx_video_id = models.CharField(max_length=100, blank=True)
+    old_fields = models.JSONField(
+        default=dict, help_text="html5_sources, transcripts, YouTube ids"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    active = models.BooleanField(
+        default=True,
+        help_text="False once undone; the row may stay until both branches agree",
+    )
+
+    class Meta:
+        """Meta options for DubbedVideoSwap."""
+
+        app_label = "ol_openedx_course_translations"
+
+    def __str__(self):
+        """Return a string representation of the swap."""
+        return f"{self.usage_key} -> {self.dubbed_video.dubbed_edx_video_id}"

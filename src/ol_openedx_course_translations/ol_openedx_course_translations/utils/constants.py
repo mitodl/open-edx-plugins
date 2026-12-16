@@ -1,5 +1,7 @@
 """Constants for course translation utilities."""
 
+import re
+
 # LLM Provider names
 PROVIDER_ANTHROPIC = "anthropic"
 PROVIDER_AZURE = "azure"
@@ -24,3 +26,13 @@ TRANSLATABLE_ATTRS_BASE = {
 ANSWER_PLACEHOLDER = "⟦{}⟧"
 
 XML_FORMAT_ATTR = "format"
+
+# A subtitle cue ends a sentence when its text ends with one of these marks,
+# optionally followed by closing quotes or brackets. Covers Latin, CJK and Urdu.
+SENTENCE_END_REGEX = r"[.!?;…。！？；۔؟][\"'”’)\]）」』]*$"  # noqa: RUF001
+
+SENTENCE_END = re.compile(SENTENCE_END_REGEX)
+
+# Smallest subtitle batch when batches are cut at sentence ends: below this a
+# whole sentence no longer fits, so retries stop halving here.
+MIN_SENTENCE_SUBTITLE_BATCH = 10
