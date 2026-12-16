@@ -22,7 +22,7 @@ from xmodule.modulestore.xml_importer import import_course_from_xml
 
 try:
     from xmodule.capa_block import ProblemBlock
-except ImportError:  # openedx-platform master moved it to xblocks-core
+except ImportError:  # master moved it to xblocks-core's xblock_problem package
     from xblock_problem import ProblemBlock
 
 BASE_DIR = Path(__file__).parent.absolute()
