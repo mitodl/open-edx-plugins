@@ -394,12 +394,15 @@ def user_has_access_to_git_logs_panel(user):
     :param user: User object of currently loggedin user
     :return boolean: True if user has access to "Git Logs" panel else False
     """
-    if user and (  # noqa: SIM103
-        user.is_staff
-        or user.courseaccessrole_set.filter(role=CourseInstructorRole.ROLE).exists()
-    ):
-        return True
-    return False
+    # AnonymousUser has no courseaccessrole_set, so check authentication first
+    return bool(
+        user
+        and user.is_authenticated
+        and (
+            user.is_staff
+            or user.courseaccessrole_set.filter(role=CourseInstructorRole.ROLE).exists()
+        )
+    )
 
 
 def user_has_access_to_git_import_panel(user):
