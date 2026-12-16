@@ -15,11 +15,15 @@ from lms.djangoapps.courseware.block_render import (
 from xblock.fields import ScopeIds
 from xblock.runtime import DictKeyValueStore, KvsFieldData
 from xblock.test.tools import TestRuntime
-from xmodule.capa_block import ProblemBlock
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory
 from xmodule.modulestore.xml_importer import import_course_from_xml
+
+try:
+    from xmodule.capa_block import ProblemBlock
+except ImportError:  # master moved it to xblocks-core's xblock_problem package
+    from xblock_problem import ProblemBlock
 
 BASE_DIR = Path(__file__).parent.absolute()
 
