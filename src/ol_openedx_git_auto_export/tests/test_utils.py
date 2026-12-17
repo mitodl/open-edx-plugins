@@ -14,6 +14,7 @@ from ol_openedx_git_auto_export.constants import (
     EXPORT_DEBOUNCE_PENDING_TTL,
     EXPORT_DEBOUNCE_TOKEN_TTL,
     EXPORT_LOCK_MARGIN,
+    EXPORT_TIME_LIMIT,
     STALE_GIT_LOCK_AGE,
 )
 from ol_openedx_git_auto_export.exceptions import ContentNotFoundError
@@ -351,6 +352,7 @@ class TestExportDebounce(TestCase):
                 args=[str(library_key), "a-user"],
                 kwargs={"token": tokens[0]},
                 countdown=EXPORT_DEBOUNCE_DELAY,
+                time_limit=EXPORT_TIME_LIMIT,
                 queue=None,
             )
 
@@ -394,6 +396,7 @@ class TestExportDebounce(TestCase):
                 args=[str(course_key), None],
                 kwargs={"token": tokens[0]},
                 countdown=EXPORT_DEBOUNCE_DELAY,
+                time_limit=EXPORT_TIME_LIMIT,
                 queue=None,
             )
 
