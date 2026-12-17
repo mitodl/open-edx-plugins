@@ -44,7 +44,7 @@ from ol_openedx_git_auto_export.constants import (
     EXPORT_DEBOUNCE_PENDING_TTL,
     EXPORT_DEBOUNCE_TOKEN_TTL,
     EXPORT_LOCK_CACHE_KEY,
-    EXPORT_LOCK_TTL,
+    EXPORT_LOCK_MARGIN,
     EXPORT_LOG_RETENTION_DAYS,
     EXPORT_MAX_WAIT,
     REPOSITORY_NAME_MAX_LENGTH,
@@ -253,9 +253,14 @@ def burst_exceeded_max_wait(content_key):
     return started is not None and time.time() - started >= EXPORT_MAX_WAIT
 
 
-def acquire_export_lock(content_key):
+def acquire_export_lock(content_key, time_limit):
     """
     Claim the content's clone directory, if no export of it is running.
+
+    Args:
+        content_key: The course or library being exported.
+        time_limit (int): Seconds Celery allows this export. The lock outlives
+            it, so it can't lapse while the export is still writing.
 
     Returns:
         True if claimed, False if another export holds it, and None if the
@@ -266,7 +271,7 @@ def acquire_export_lock(content_key):
         cache.add,
         export_lock_cache_key(content_key),
         "1",
-        timeout=EXPORT_LOCK_TTL,
+        timeout=time_limit + EXPORT_LOCK_MARGIN,
         on_error=None,
     )
 
@@ -328,6 +333,9 @@ def queue_export_task(content_key, user, token):
             args=[str(content_key), user],
             kwargs={"token": token},
             countdown=EXPORT_DEBOUNCE_DELAY,
+            # Sent with the message: the worker enforces it and sizes the
+            # export lock from it.
+            time_limit=settings.GIT_AUTO_EXPORT_TIME_LIMIT,
             # None keeps edx-platform's default routing.
             queue=settings.GIT_AUTO_EXPORT_CELERY_QUEUE,
         )
@@ -681,7 +689,8 @@ def redact_credentials(text):
 def close_dead_runs(content_key):
     """
     Mark the content's in_progress rows failed. Call only while holding its
-    export lock: the lock outlives EXPORT_TIME_LIMIT, so their runs are dead.
+    export lock: the lock outlives the export's time limit, so their runs are
+    dead.
     """
     try:
         ContentGitExportLog.objects.filter(

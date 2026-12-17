@@ -210,8 +210,18 @@ def _index_unlocked(content_repo):
     return clear_stale_git_lock(content_repo.git_url)
 
 
-@shared_task(time_limit=EXPORT_TIME_LIMIT)
-def async_export_to_git(context_key_string, user=None, token=None):
+def _enforced_time_limit(task):
+    """Return the hard time limit, in seconds, Celery enforces on this run.
+
+    As in Celery's worker, the limit sent with the message wins over the task's
+    default, so the lock matches the process that queued the export.
+    """
+    hard_limit, _soft_limit = task.request.timelimit or (None, None)
+    return hard_limit or task.time_limit
+
+
+@shared_task(bind=True, time_limit=EXPORT_TIME_LIMIT)
+def async_export_to_git(self, context_key_string, user=None, token=None):
     """Export a course or library to Git.
 
     Args:
@@ -226,7 +236,7 @@ def async_export_to_git(context_key_string, user=None, token=None):
     if token and _superseded(context_key_string, user, token):
         return
 
-    owned = acquire_export_lock(context_key_string)
+    owned = acquire_export_lock(context_key_string, _enforced_time_limit(self))
     if owned is False:
         LOGGER.info("%s is already being exported; waiting for it", context_key_string)
         _wait_to_export(context_key_string, user, token)
