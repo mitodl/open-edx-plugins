@@ -51,9 +51,10 @@ EXPORT_BURST_START_TTL = EXPORT_MAX_WAIT + EXPORT_DEBOUNCE_PENDING_TTL
 
 # Exports of one content item share a clone directory, so they serialize on
 # this lock. Celery kills an export at its time limit, before the lock
-# expires, so a lock never lapses under a running export. A timed-out export
-# releases it while Celery terminates it; the TTL covers a worker that dies
-# without unwinding (OOM, pod eviction).
+# expires, so a lock never lapses under a running export (on a worker running
+# 0.15.1 or later; older ones lock for 11 minutes whatever the limit). A
+# timed-out export releases it while Celery terminates it; the TTL covers a
+# worker that dies without unwinding (OOM, pod eviction).
 # The limit is GIT_AUTO_EXPORT_TIME_LIMIT where the export was queued. It travels
 # with the message and Celery enforces that value, so the lock is sized from the
 # same value rather than the worker's own setting: during a rollout of a new

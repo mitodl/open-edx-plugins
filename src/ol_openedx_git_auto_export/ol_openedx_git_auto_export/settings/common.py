@@ -27,8 +27,10 @@ def plugin_settings(settings):
     settings.GIT_AUTO_EXPORT_MAX_FILE_SIZE = env_tokens.get(
         "GIT_AUTO_EXPORT_MAX_FILE_SIZE", GIT_MAX_FILE_SIZE
     )
-    settings.GIT_AUTO_EXPORT_TIME_LIMIT = env_tokens.get(
-        "GIT_AUTO_EXPORT_TIME_LIMIT", EXPORT_TIME_LIMIT
+    # A quoted YAML number becomes an int; anything else fails at startup
+    # rather than in every export.
+    settings.GIT_AUTO_EXPORT_TIME_LIMIT = int(
+        env_tokens.get("GIT_AUTO_EXPORT_TIME_LIMIT", EXPORT_TIME_LIMIT)
     )
 
     # Course-specific settings
