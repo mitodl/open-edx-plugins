@@ -54,7 +54,9 @@ EXPORT_BURST_START_TTL = EXPORT_MAX_WAIT + EXPORT_DEBOUNCE_PENDING_TTL
 # expires, so a lock never lapses under a running export. A timed-out export
 # releases it while Celery terminates it; the TTL covers a worker that dies
 # without unwinding (OOM, pod eviction).
-EXPORT_TIME_LIMIT = 10 * 60  # seconds
+# Video transcripts are fetched from storage one at a time, so a course with 400
+# videos in 8 languages spends over 5 minutes on those alone.
+EXPORT_TIME_LIMIT = 30 * 60  # seconds
 EXPORT_LOCK_CACHE_KEY = "git_export_lock:{content_key}"
 EXPORT_LOCK_TTL = EXPORT_TIME_LIMIT + 60  # seconds
 # GitHub (and GitHub Enterprise) rejects pushes containing a larger file:

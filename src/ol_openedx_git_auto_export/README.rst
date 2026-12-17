@@ -159,7 +159,7 @@ stored as ``***``.
 The row is created as In progress when the export starts and updated as it
 goes. A worker killed mid-export (out of memory, the time limit, a restart)
 leaves it In progress until the next export of the same content marks it
-Failed. Until then, a "modified" time more than 10 minutes old (the export time
+Failed. Until then, a "modified" time more than 30 minutes old (the export time
 limit) means the run is dead. The last line of its log is the last step it
 started; an empty log means it died before the export itself began, while
 loading the content.
@@ -213,5 +213,5 @@ How Exports Are Scheduled
 - Exports of the same course or library wait for each other, since they share
   one clone directory. An export queued while another is running waits for it,
   then exports whatever changed since.
-- An export is killed after 10 minutes. Removing a ``.git/index.lock`` left by
+- An export is killed after 30 minutes. Removing a ``.git/index.lock`` left by
   a killed export waits until the lock is a minute old.
