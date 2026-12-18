@@ -13,6 +13,30 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[0.14.0] - 2026-12-16
+~~~~~~~~~~~~~~~~~~~~~
+Added
+-----
+- AI dubbing of translated runs: ``dub_course_videos`` speaks each video's
+  translated subtitles with OpenRouter TTS and has AWS MediaConvert replace the
+  audio (reading OVS's original over CloudFront), registering the result as
+  a new VAL video; ``swap_dubbed_videos``
+  (with ``--undo`` and ``--dry-run``) switches a run's blocks to their dubs.
+  Both are also admin actions on translation logs.
+- ``translate_course --only content|subtitles`` and ``--dub``. ``subtitles``
+  re-translates a run's transcripts straight into VAL with no import.
+
+Changed
+-------
+- Subtitles are translated a whole sentence at a time by default, with batches
+  cut at sentence ends. ``COURSE_TRANSLATIONS_SENTENCE_LEVEL_SUBTITLES = False``
+  restores cue-by-cue translation.
+- ``translate_course`` redoes the dub swap after every import, since the import
+  brings back the source videos.
+- This plugin's admin pages are now only registered in Studio's admin.
+- The default Gemini model is ``gemini-3.1-pro-preview``; Google retired
+  ``gemini-3-pro-preview``.
+
 [0.13.2] - 2026-12-03
 ~~~~~~~~~~~~~~~~~~~~~
 Fixed

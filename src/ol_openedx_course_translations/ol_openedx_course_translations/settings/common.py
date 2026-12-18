@@ -54,7 +54,7 @@ def apply_common_settings(settings):
         },
         "gemini": {
             "api_key": "",
-            "default_model": "gemini-3-pro-preview",
+            "default_model": "gemini-3.1-pro-preview",
         },
         "mistral": {
             "api_key": "",
@@ -98,6 +98,18 @@ def apply_common_settings(settings):
         "zh_HANS": "Chinese (Simplified)",
         "zh_HANT": "Chinese (Traditional)",
     }
+
+    # Translate each subtitle sentence as a whole and split it back over its
+    # cues, so word order follows the target language and the subtitles can
+    # be read aloud as a dub. Set to False for cue-by-cue translation.
+    settings.COURSE_TRANSLATIONS_SENTENCE_LEVEL_SUBTITLES = True
+
+    # AI dubbing. Deployments override COURSE_DUBBING as a whole dict; keys it
+    # leaves out fall back to ol_openedx_course_translations.dubbing.conf.
+    # The OpenRouter key is a flat setting so it can come from a separate
+    # secrets file (config files are concatenated, not merged).
+    settings.COURSE_DUBBING = {}
+    settings.COURSE_DUBBING_OPENROUTER_API_KEY = ""
 
     apply_azure_openai_settings(settings)
 

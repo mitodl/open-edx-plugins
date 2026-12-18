@@ -28,7 +28,18 @@ from xmodule.modulestore.xml_importer import (
 )
 
 from ol_openedx_course_translations import tasks as translation_tasks
-from ol_openedx_course_translations.models import CourseTranslationLog
+from ol_openedx_course_translations.dubbing import timing
+from ol_openedx_course_translations.dubbing.api import (
+    course_source_video_ids,
+    get_transcript,
+    queue_course_dubs,
+    save_transcript,
+    swap_course,
+)
+from ol_openedx_course_translations.models import (
+    CourseTranslationLog,
+    DubbedVideoSwap,
+)
 from ol_openedx_course_translations.utils.constants import (
     ENGLISH_LANGUAGE_CODE,
     PROVIDER_MISTRAL,
@@ -36,6 +47,7 @@ from ol_openedx_course_translations.utils.constants import (
 from ol_openedx_course_translations.utils.course_translations import (
     LanguageCode,
     create_translated_copy,
+    get_srt_output_filename,
     get_translatable_file_paths,
     get_translation_provider,
     parse_and_validate_provider_spec,
@@ -55,6 +67,8 @@ SRT_TRANSLATION_TASK_TYPE = "srt_translation"
 FILE_TRANSLATION_TASK_TYPE = "file_translation"
 SOURCE_COURSE_ID_ARG = "--source-course-id"
 TARGET_COURSE_ID_ARG = "--target-course-id"
+ONLY_CONTENT = "content"
+ONLY_SUBTITLES = "subtitles"
 
 
 class TaskStatus(StrEnum):
@@ -75,7 +89,8 @@ class Command(BaseCommand):
         "All translation providers should be configured in TRANSLATIONS_PROVIDERS:\n"
         "{\n"
         '    "openai": {"api_key": "<KEY>", "default_model": "gpt-5.2"},\n'
-        '    "gemini": {"api_key": "<KEY>", "default_model": "gemini-3-pro-preview"},\n'
+        '    "gemini": {"api_key": "<KEY>",\n'
+        '               "default_model": "gemini-3.1-pro-preview"},\n'
         '    "mistral": {"api_key": "<KEY>", "default_model": "mistral-large-latest"}\n'
         "}\n\n"
         "The azure provider has no api_key. It is added to TRANSLATIONS_PROVIDERS\n"
@@ -100,6 +115,7 @@ class Command(BaseCommand):
         self.translation_validation_model = None
         self.grading_type_mapping: dict[str, str] = {}
         self.batch_size = BATCH_SIZE
+        self.only = None
 
     def add_arguments(self, parser) -> None:
         """Entry point for subclassed commands to add custom arguments."""
@@ -143,22 +159,22 @@ class Command(BaseCommand):
         parser.add_argument(
             "--content-translation-provider",
             dest="content_translation_provider",
-            required=True,
             help=(
-                "Translation provider for content (XML/HTML and text). "
+                "Translation provider for content (XML/HTML and text); "
+                "required unless --only subtitles. "
                 "Format: 'PROVIDER' or 'PROVIDER/MODEL' "
-                "(e.g., 'openai', 'openai/gpt-5.2', 'gemini', 'gemini/gemini-3-pro-preview'). "  # noqa: E501
+                "(e.g., 'openai', 'openai/gpt-5.2', 'gemini', 'gemini/gemini-3.1-pro-preview'). "  # noqa: E501
                 "If model is not specified, uses the default model from settings."
             ),
         )
         parser.add_argument(
             "--srt-translation-provider",
             dest="srt_translation_provider",
-            required=True,
             help=(
-                "Translation provider for SRT subtitles. "
+                "Translation provider for SRT subtitles; required unless "
+                "--only content. "
                 "Format: 'PROVIDER' or 'PROVIDER/MODEL' "
-                "(e.g., 'openai', 'openai/gpt-5.2', 'gemini', 'gemini/gemini-3-pro-preview'). "  # noqa: E501
+                "(e.g., 'openai', 'openai/gpt-5.2', 'gemini', 'gemini/gemini-3.1-pro-preview'). "  # noqa: E501
                 "If model is not specified, uses the default model from settings."
             ),
         )
@@ -169,7 +185,7 @@ class Command(BaseCommand):
             help=(
                 "Optional provider to validate and fix the generated content translations by the primary provider. "  # noqa: E501
                 "Format: 'PROVIDER', or 'PROVIDER/MODEL' "
-                "(e.g., 'openai', 'openai/gpt-5.2', 'gemini', 'gemini/gemini-3-pro-preview'). "  # noqa: E501
+                "(e.g., 'openai', 'openai/gpt-5.2', 'gemini', 'gemini/gemini-3.1-pro-preview'). "  # noqa: E501
                 "If omitted, no post-translation validation is performed."
             ),
         )
@@ -211,6 +227,24 @@ class Command(BaseCommand):
             default=False,
             action="store_true",
             help=("Keep failed translation files instead of deleting them."),
+        )
+        parser.add_argument(
+            "--only",
+            choices=[ONLY_CONTENT, ONLY_SUBTITLES],
+            help=(
+                "Translate only course content (keeping existing subtitles) or "
+                "only subtitles. 'subtitles' re-translates the source-language "
+                "VAL transcripts of the target run's videos and writes them straight "
+                "to VAL, with no export or import. Default: both."
+            ),
+        )
+        parser.add_argument(
+            "--dub",
+            action="store_true",
+            help=(
+                "Queue AI dubs for the target run's videos afterwards (dubs made "
+                "from an older translation are re-dubbed, stuck ones resumed)."
+            ),
         )
         parser.add_argument(
             "--yes",
@@ -264,6 +298,24 @@ class Command(BaseCommand):
 
             content_provider_spec = options["content_translation_provider"]
             srt_provider_spec = options["srt_translation_provider"]
+            only = options.get("only")
+            if not content_provider_spec and only != ONLY_SUBTITLES:
+                msg = (
+                    "--content-translation-provider is required unless --only subtitles"
+                )
+                raise CommandError(msg)  # noqa: TRY301
+            if not srt_provider_spec and only != ONLY_CONTENT:
+                msg = "--srt-translation-provider is required unless --only content"
+                raise CommandError(msg)  # noqa: TRY301
+            if only == ONLY_SUBTITLES and not modulestore().has_course(
+                target_course_key
+            ):
+                # Subtitles-only edits an existing run; a typo would do nothing.
+                msg = f"Target course {target_course_key} does not exist"
+                raise CommandError(msg)  # noqa: TRY301
+            # A mode that skips one kind of translation needs no provider for it.
+            content_provider_spec = content_provider_spec or srt_provider_spec
+            srt_provider_spec = srt_provider_spec or content_provider_spec
             translation_validation_provider_spec = options.get(
                 "translation_validation_provider"
             )
@@ -342,6 +394,32 @@ class Command(BaseCommand):
             course_translations_base_dir = Path(base_dir_setting)
             course_translations_base_dir.mkdir(parents=True, exist_ok=True)
 
+            self.only = options.get("only")
+            if self.only == ONLY_SUBTITLES:
+                self._translate_subtitles_only(
+                    target_course_key,
+                    source_language,
+                    target_language,
+                    course_translations_base_dir,
+                )
+                # Logged like a full run, so the admin's dub and swap actions
+                # can find this target run.
+                try:
+                    self._add_translation_log_entry(
+                        source_language=source_language,
+                        target_language=target_language,
+                        command_stats=[
+                            "Subtitles only (no export or import)",
+                            f"Target course: {target_course_key}",
+                        ],
+                        source_course_id=source_course_key,
+                    )
+                except DatabaseError:
+                    logger.exception("Subtitles saved, but the log write failed")
+                if options.get("dub"):
+                    self._queue_dubs(target_course_key, target_language)
+                return
+
             # Export source course OLX directly into a temp directory.
             # Using export_course_to_xml (the same underlying function that the
             # export_olx management command calls) to avoid a tar/extract round-trip
@@ -413,6 +491,12 @@ class Command(BaseCommand):
             # Clean up the translated working directory
             if self.translated_course_dir and self.translated_course_dir.exists():
                 shutil.rmtree(self.translated_course_dir)
+
+            # The import brought back the source videos on any block that had
+            # been swapped to a dub, so swap again.
+            self._reswap_dubs(target_course_key, target_language)
+            if options.get("dub"):
+                self._queue_dubs(target_course_key, target_language)
 
             success_msg = (
                 f"Translation completed successfully. "
@@ -679,6 +763,8 @@ class Command(BaseCommand):
         source_srt_suffix = f"-{LanguageCode(source_language).to_bcp47()}.srt"
 
         for file_path in translatable_file_paths:
+            if file_path.suffix == ".srt" and self.only == ONLY_CONTENT:
+                continue
             if file_path.suffix == ".srt" and not file_path.name.endswith(
                 source_srt_suffix
             ):
@@ -707,6 +793,127 @@ class Command(BaseCommand):
             )
             self.tasks.append((task_type, str(file_path), task))
             logger.info("Added translation task for: %s", file_path)
+
+    def _translate_subtitles_only(
+        self,
+        target_course_key: CourseLocator,
+        source_language: str,
+        target_language: str,
+        base_dir: Path,
+    ) -> None:
+        """
+        Re-translate the target run's subtitles and write them to VAL.
+
+        The target run shares its videos (and their VAL transcripts) with the
+        source run, so each video's source-language transcript is translated
+        with the same SRT task as a full run and saved as the target language
+        transcript of the same video. Nothing is exported or imported.
+        """
+        source_code = LanguageCode(source_language).to_bcp47()
+        target_code = LanguageCode(target_language).to_bcp47()
+        work_dir = Path(tempfile.mkdtemp(prefix="subtitles_", dir=base_dir))
+        keep_work_dir = False
+        try:
+            # Files are named by position, not by video id: a block's
+            # edx_video_id is free text and must not become a path.
+            sources = {}
+            for index, video_id in enumerate(
+                course_source_video_ids(target_course_key)
+            ):
+                transcript = get_transcript(video_id, source_code)
+                if transcript is None:
+                    self.stdout.write(f"No {source_code} transcript: {video_id}")
+                    continue
+                path = work_dir / f"video{index}-{source_code}.srt"
+                # VAL may store SJSON; the SRT task needs SRT.
+                path.write_text(
+                    timing.render_srt(timing.cues_from_transcript(transcript)),
+                    encoding="utf-8",
+                )
+                sources[video_id] = work_dir / get_srt_output_filename(
+                    path.name, target_code
+                )
+            self._add_file_translation_tasks(work_dir, source_language, target_language)
+            try:
+                self._wait_and_report_tasks()
+            finally:
+                # A failed task raises; keep the translations already paid for.
+                untranslated, unsaved = self._save_finished_transcripts(
+                    sources, target_code
+                )
+                # Kept even when a task failure is about to propagate.
+                keep_work_dir = bool(unsaved)
+            written = len(sources) - len(untranslated) - len(unsaved)
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"Wrote {written} {target_code} transcripts "
+                    f"to VAL for {target_course_key}."
+                )
+            )
+            if untranslated:
+                self.stdout.write(
+                    self.style.WARNING(f"Not translated: {', '.join(untranslated)}")
+                )
+            if unsaved:
+                # The paid translations are kept for a manual retry.
+                kept = ", ".join(f"{v} ({sources[v]})" for v in unsaved)
+                msg = f"Translated but not saved to VAL (files kept): {kept}"
+                raise CommandError(msg)
+        finally:
+            if not keep_work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
+
+    @staticmethod
+    def _save_finished_transcripts(
+        sources: dict, target_code: str
+    ) -> tuple[list[str], list[str]]:
+        """
+        Write each translated SRT to VAL.
+
+        Returns the videos left untranslated and those whose VAL write failed.
+        """
+        untranslated, unsaved = [], []
+        for video_id, output in sources.items():
+            if not output.exists():
+                untranslated.append(video_id)
+                continue
+            try:
+                save_transcript(video_id, target_code, output.read_bytes())
+            except Exception:
+                # Runs in a finally: never hide the error that got us here.
+                logger.exception("Saving the transcript of %s failed", video_id)
+                unsaved.append(video_id)
+        return untranslated, unsaved
+
+    def _reswap_dubs(self, course_key: CourseLocator, target_language: str) -> None:
+        """Swap dubs back in after an import brought the source videos back."""
+        try:
+            # Only runs that are swapped now: undo drops or deactivates a run's
+            # swap rows, and a run never swapped has none.
+            if not DubbedVideoSwap.objects.filter(
+                course_id=course_key, active=True
+            ).exists():
+                return
+            counts = swap_course(course_key, language=target_language)
+        except Exception:
+            # The course itself is in place; a failed swap must not fail the run.
+            logger.exception("Re-swapping dubs after import failed")
+            self.stdout.write(
+                self.style.WARNING("Re-swapping dubs failed; run swap_dubbed_videos.")
+            )
+            return
+        if counts["swapped"]:
+            self.stdout.write(f"Re-swapped dubs: {dict(counts)}")
+
+    def _queue_dubs(self, course_key: CourseLocator, target_language: str) -> None:
+        try:
+            counts = queue_course_dubs(course_key, language=target_language, force=True)
+        except Exception as error:
+            # Runs after the translation: a dubbing problem must not fail the run.
+            logger.exception("Queueing dubs failed")
+            self.stdout.write(self.style.WARNING(f"Dubbing not queued: {error}"))
+            return
+        self.stdout.write(f"Dubbing: {dict(counts)}")
 
     def _translate_grading_policies_sync(
         self, course_dir: Path, target_language: str
@@ -1080,15 +1287,18 @@ class Command(BaseCommand):
             source_course_id: Source course id
         """
         command_stats_str = "\n".join(command_stats) if command_stats else ""
+        # A kind of translation that --only skipped used no provider.
+        srt_ran = self.only != ONLY_CONTENT
+        content_ran = self.only != ONLY_SUBTITLES
 
         CourseTranslationLog.objects.create(
             source_course_id=source_course_id,
             source_course_language=source_language,
             target_course_language=target_language,
-            srt_provider_name=self.srt_provider_name,
-            srt_provider_model=self.srt_model or "",
-            content_provider_name=self.content_provider_name,
-            content_provider_model=self.content_model or "",
+            srt_provider_name=self.srt_provider_name if srt_ran else "",
+            srt_provider_model=(self.srt_model or "") if srt_ran else "",
+            content_provider_name=self.content_provider_name if content_ran else "",
+            content_provider_model=(self.content_model or "") if content_ran else "",
             command_stats=command_stats_str,
         )
 

@@ -49,7 +49,7 @@ Configuration
            },
            "gemini": {
                "api_key": "<YOUR_GEMINI_API_KEY>",
-               "default_model": "gemini-3-pro-preview",
+               "default_model": "gemini-3.1-pro-preview",
            },
            "mistral": {
                "api_key": "<YOUR_MISTRAL_API_KEY>",
@@ -85,7 +85,7 @@ All providers are configured through the ``TRANSLATIONS_PROVIDERS`` dictionary i
         },
         "gemini": {
             "api_key": "<YOUR_GEMINI_API_KEY>",
-            "default_model": "gemini-3-pro-preview",
+            "default_model": "gemini-3.1-pro-preview",
         },
         "mistral": {
             "api_key": "<YOUR_MISTRAL_API_KEY>",
@@ -145,7 +145,7 @@ You can specify providers in two ways:
         --target-course-id course-v1:TestOrg+Arabic+Run \
         --target-language ar \
         --content-translation-provider openai/gpt-5.2 \
-        --srt-translation-provider gemini/gemini-3-pro-preview
+        --srt-translation-provider gemini/gemini-3.1-pro-preview
 
 **Note:** If you specify a provider without a model (e.g., ``openai`` instead of ``openai/gpt-5.2``), the system will use the ``default_model`` configured in ``TRANSLATIONS_PROVIDERS`` for that provider.
 
@@ -185,7 +185,7 @@ file handling is required.
   Format:
 
   - ``PROVIDER`` - uses provider with default model from settings (e.g., ``openai``, ``gemini``, ``mistral``)
-  - ``PROVIDER/MODEL`` - uses provider with specific model (e.g., ``openai/gpt-5.2``, ``gemini/gemini-3-pro-preview``, ``mistral/mistral-large-latest``)
+  - ``PROVIDER/MODEL`` - uses provider with specific model (e.g., ``openai/gpt-5.2``, ``gemini/gemini-3.1-pro-preview``, ``mistral/mistral-large-latest``)
 
 - ``--srt-translation-provider``: Translation provider for SRT subtitles (required). Same format as ``--content-translation-provider``
 - ``--translation-validation-provider``: Optional provider to validate/fix XML/HTML translations after translation.
@@ -325,6 +325,102 @@ If subtitle translation fails after all attempts:
 - An error message will indicate which subtitle file caused the failure
 - No partial or corrupted translation files will be left behind
 
+**Sentence-level subtitles**
+
+By default (``COURSE_TRANSLATIONS_SENTENCE_LEVEL_SUBTITLES = True``) each
+sentence is translated as a whole, with the word order of the target language,
+and then split back over the same cues. Batches are cut at sentence ends, and a
+retry never halves a batch below 10 cues. Set the setting to ``False`` to go
+back to translating each cue on its own.
+
+Re-translating only the subtitles of an existing run, with no export or
+import, writes the new transcripts straight to VAL. VAL transcripts belong to
+the video, not the run, so the source run's videos also gain the new language
+(a full translation does the same); the MITx Online theme hides the player's
+transcript-language menu:
+
+.. code-block:: bash
+
+    ./manage.py cms translate_course \
+        --source-course-id course-v1:MITx+T1+2026 \
+        --target-course-id course-v1:MITx+T1+2026_zh \
+        --target-language zh_HANS --only subtitles --yes
+
+``--only content`` translates everything except the subtitles.
+
+AI Dubbing
+==========
+
+A translated run plays the English audio of its videos. Dubbing makes a copy of
+each video with speech generated from the run's translated subtitles, and swaps
+the copies into the run.
+
+**How it works**
+
+1. ``dub_course_videos`` (or the "Dub the target run's videos" admin action on a
+   translation log) queues one task per video on the ``COURSE_DUBBING["queue"]``
+   Celery queue.
+2. The task reads the video's transcript in the run's language from VAL, groups
+   the cues into sentences, speaks each sentence with OpenRouter TTS (ElevenLabs
+   v4 Turbo by default), stretches each clip (0.8-1.3x, up to 1.6x when a
+   video needs it) toward the time its
+   English cues took without overlapping the one before, and builds one audio
+   track the length of the video. If the voice is gone, the whole video is
+   spoken with the fallback voice.
+3. It uploads the track to S3 and submits an AWS MediaConvert job that reads the
+   video's original upload from OVS CloudFront over HTTPS (or the
+   ``desktop_mp4`` URL when there is none; no OVS bucket access is needed) and
+   replaces its audio with the track. The outputs
+   copy the OVS ladder: HLS at 2M/1.5M/400k plus a 720p mp4.
+4. A polling task waits for the job (``ListJobs`` on the dubbing MediaConvert queue, so IAM
+   can limit polling to that queue), then registers the dub as a new VAL video
+   (``DubbedVideo`` records which video it dubs) with retimed subtitles. A
+   re-dub's previous version is deleted a day later, so viewers mid-playback
+   are not cut off.
+5. ``swap_dubbed_videos`` (or its admin action) points the run's video blocks at
+   their dubs, saving the old settings so ``--undo`` restores them. It turns on
+   HLS for the run when HLS is enabled site-wide; ``--undo`` leaves HLS on (the
+   English OVS videos have HLS too). Re-running ``translate_course`` re-imports the
+   English videos, so a run that is swapped has its swap redone automatically
+   after every import. A run never swapped, or whose swap was undone, is left
+   alone.
+
+One dub serves every run that uses the same source video. A dub made from an
+older translation is reported as stale and re-dubbed with ``--force``. A
+forced dub of a video whose job is still running is re-dubbed once that job
+publishes, if the transcript changed meanwhile.
+
+.. code-block:: bash
+
+    ./manage.py cms dub_course_videos course-v1:MITx+T1+2026_zh
+    ./manage.py cms swap_dubbed_videos course-v1:MITx+T1+2026_zh --dry-run
+    ./manage.py cms swap_dubbed_videos course-v1:MITx+T1+2026_zh
+    ./manage.py cms swap_dubbed_videos course-v1:MITx+T1+2026_zh --undo
+
+``translate_course --dub`` queues dubbing right after a translation. The admin
+pages for this plugin are only registered in Studio's admin.
+
+**Configuration**
+
+Workers need ``ffmpeg`` and AWS credentials allowed to use MediaConvert and the
+storage bucket. ``COURSE_DUBBING`` keys left out fall back to the defaults in
+``dubbing/conf.py``:
+
+.. code-block:: yaml
+
+    COURSE_DUBBING:
+      queue: edx.cms.core.dubbing
+      poll_queue: edx.cms.core.default  # short poll and cleanup tasks
+      storage_bucket: mitxonline-production-edxapp-storage
+      storage_prefix: media/dubbed-videos
+      public_base_url: https://courses.mitxonline.mit.edu
+      mediaconvert_region: us-east-1
+      mediaconvert_queue_arn: arn:aws:mediaconvert:...
+      mediaconvert_role_arn: arn:aws:iam::...
+      voices:
+        zh-Hans: DowyQ68vDpgFYdWVGjc3
+    COURSE_DUBBING_OPENROUTER_API_KEY: <secret>
+
 Benchmarking Translation Quality
 ================================
 
@@ -339,7 +435,7 @@ the results, and reports a winner.
     ./manage.py cms run_translation_benchmark \
         --benchmark-block block-v1:Org+Course+Run+type@html+block@abc123 \
         --target-language hi \
-        --translators "openai/gpt-5.2,gemini/gemini-3-pro-preview,mistral/mistral-large-latest" \
+        --translators "openai/gpt-5.2,gemini/gemini-3.1-pro-preview,mistral/mistral-large-latest" \
         --judges "openai/gpt-5.2,anthropic/claude-opus-5"
 
 **Arguments**

@@ -99,3 +99,80 @@ def test_a_failed_log_write_does_not_fail_an_imported_course():
 
     assert "the translation log write failed" in output
     assert "Translation completed successfully" in output
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("steps")
+def test_import_is_followed_by_a_dub_reswap():
+    with mock.patch.object(translate_course.Command, "_reswap_dubs") as reswap:
+        run(yes=True)
+    reswap.assert_called_once()
+    assert str(reswap.call_args.args[0]) == TARGET
+
+
+@pytest.mark.django_db
+def test_only_subtitles_needs_no_content_provider_and_is_logged(steps):
+    with (
+        mock.patch.object(
+            translate_course.Command, "_translate_subtitles_only"
+        ) as subtitles,
+        mock.patch.object(translate_course, "modulestore") as store,
+    ):
+        store.return_value.has_course.return_value = True
+        call_command(
+            "translate_course",
+            source_course_id=SOURCE,
+            target_course_id=TARGET,
+            target_language="fr",
+            srt_translation_provider="openai",
+            only="subtitles",
+            yes=True,
+            stdout=io.StringIO(),
+        )
+    subtitles.assert_called_once()
+    steps["_import_translated_course"].assert_not_called()
+    log = CourseTranslationLog.objects.get(source_course_id=SOURCE)
+    assert f"Target course: {TARGET}" in log.command_stats
+    # Only the SRT provider ran.
+    assert log.srt_provider_name == "openai"
+    assert log.content_provider_name == ""
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("steps")
+def test_a_full_run_still_needs_both_providers():
+    with pytest.raises(CommandError, match="content-translation-provider"):
+        call_command(
+            "translate_course",
+            source_course_id=SOURCE,
+            target_course_id=TARGET,
+            target_language="fr",
+            srt_translation_provider="openai",
+            yes=True,
+            stdout=io.StringIO(),
+        )
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("steps")
+def test_only_subtitles_rejects_a_missing_target_run():
+    with (
+        mock.patch.object(
+            translate_course.Command, "_translate_subtitles_only"
+        ) as subtitles,
+        mock.patch.object(translate_course, "modulestore") as store,
+    ):
+        store.return_value.has_course.return_value = False
+        with pytest.raises(CommandError, match="does not exist"):
+            call_command(
+                "translate_course",
+                source_course_id=SOURCE,
+                target_course_id=TARGET,
+                target_language="fr",
+                srt_translation_provider="openai",
+                only="subtitles",
+                yes=True,
+                stdout=io.StringIO(),
+            )
+    subtitles.assert_not_called()
+    assert not CourseTranslationLog.objects.exists()
