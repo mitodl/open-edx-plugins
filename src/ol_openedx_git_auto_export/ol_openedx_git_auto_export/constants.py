@@ -50,13 +50,18 @@ EXPORT_BURST_START_CACHE_KEY = "git_export_burst_start:{content_key}"
 EXPORT_BURST_START_TTL = EXPORT_MAX_WAIT + EXPORT_DEBOUNCE_PENDING_TTL
 
 # Exports of one content item share a clone directory, so they serialize on
-# this lock. Celery kills an export at EXPORT_TIME_LIMIT, before the lock
-# expires, so a lock never lapses under a running export. A timed-out export
-# releases it while Celery terminates it; the TTL covers a worker that dies
-# without unwinding (OOM, pod eviction).
-EXPORT_TIME_LIMIT = 10 * 60  # seconds
+# this lock. Celery kills an export at its time limit, before the lock
+# expires, so a lock never lapses under a running export (on a worker running
+# 0.15.1 or later; older ones lock for 11 minutes whatever the limit). A
+# timed-out export releases it while Celery terminates it; the TTL covers a
+# worker that dies without unwinding (OOM, pod eviction).
+# The limit is GIT_AUTO_EXPORT_TIME_LIMIT where the export was queued. It travels
+# with the message and Celery enforces that value, so the lock is sized from the
+# same value rather than the worker's own setting: during a rollout of a new
+# limit, a worker still on the old value would otherwise lock for too short.
+EXPORT_TIME_LIMIT = 10 * 60  # seconds; default for GIT_AUTO_EXPORT_TIME_LIMIT
 EXPORT_LOCK_CACHE_KEY = "git_export_lock:{content_key}"
-EXPORT_LOCK_TTL = EXPORT_TIME_LIMIT + 60  # seconds
+EXPORT_LOCK_MARGIN = 60  # seconds the lock outlives the export's time limit
 # GitHub (and GitHub Enterprise) rejects pushes containing a larger file:
 # https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github
 GIT_MAX_FILE_SIZE = 100 * 1024 * 1024  # bytes; GitHub's "100.00 MB" is MiB

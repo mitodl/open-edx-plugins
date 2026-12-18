@@ -5,6 +5,7 @@ from ol_openedx_git_auto_export.constants import (
     ENABLE_AUTO_GITHUB_REPO_CREATION,
     ENABLE_GIT_AUTO_EXPORT,
     ENABLE_GIT_AUTO_LIBRARY_EXPORT,
+    EXPORT_TIME_LIMIT,
     GIT_MAX_FILE_SIZE,
 )
 
@@ -25,6 +26,11 @@ def plugin_settings(settings):
     )
     settings.GIT_AUTO_EXPORT_MAX_FILE_SIZE = env_tokens.get(
         "GIT_AUTO_EXPORT_MAX_FILE_SIZE", GIT_MAX_FILE_SIZE
+    )
+    # A quoted YAML number becomes an int; anything else fails at startup
+    # rather than in every export.
+    settings.GIT_AUTO_EXPORT_TIME_LIMIT = int(
+        env_tokens.get("GIT_AUTO_EXPORT_TIME_LIMIT", EXPORT_TIME_LIMIT)
     )
 
     # Course-specific settings

@@ -65,6 +65,19 @@ Configuration
 
     GIT_AUTO_EXPORT_MAX_FILE_SIZE: 104857600  # bytes
 
+- An export is killed after ``GIT_AUTO_EXPORT_TIME_LIMIT`` seconds (10 minutes
+  by default). Courses with many videos can need longer, since the export
+  fetches each video transcript from storage one at a time. Raise it only once
+  every Studio process and export worker runs 0.15.1 or later: earlier releases
+  lock the course's clone for 11 minutes whatever the limit, so a longer export
+  there can overlap the next export of the same course. Keep the export
+  workers' termination grace period above the limit too, or a deploy can kill
+  an export partway through.
+
+  .. code-block::
+
+    GIT_AUTO_EXPORT_TIME_LIMIT: 1800  # seconds
+
 - Restart the server using ``make studio-restart`` on Devstack or ``tutor dev/local restart openedx`` on Tutor.
 - For Tutor installations, these values can also be managed through a `custom tutor plugin <https://docs.tutor.edly.io/tutorials/plugin.html#plugin-development-tutorial>`_.
 
@@ -159,10 +172,10 @@ stored as ``***``.
 The row is created as In progress when the export starts and updated as it
 goes. A worker killed mid-export (out of memory, the time limit, a restart)
 leaves it In progress until the next export of the same content marks it
-Failed. Until then, a "modified" time more than 10 minutes old (the export time
-limit) means the run is dead. The last line of its log is the last step it
-started; an empty log means it died before the export itself began, while
-loading the content.
+Failed. Until then, a "modified" time older than the export time limit
+(``GIT_AUTO_EXPORT_TIME_LIMIT``) means the run is dead. The last line of its
+log is the last step it started; an empty log means it died before the export
+itself began, while loading the content.
 
 Runs that are merged into a later one, or wait for another export of the same
 content, add no row; the run that finally exports does. A wait that cannot
@@ -213,5 +226,6 @@ How Exports Are Scheduled
 - Exports of the same course or library wait for each other, since they share
   one clone directory. An export queued while another is running waits for it,
   then exports whatever changed since.
-- An export is killed after 10 minutes. Removing a ``.git/index.lock`` left by
-  a killed export waits until the lock is a minute old.
+- An export is killed after ``GIT_AUTO_EXPORT_TIME_LIMIT`` (10 minutes by
+  default). Removing a ``.git/index.lock`` left by a killed export waits until
+  the lock is a minute old.
