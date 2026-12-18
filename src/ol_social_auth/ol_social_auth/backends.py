@@ -9,6 +9,13 @@ class OLOAuth2(BaseOAuth2):
 
     name = "ol-oauth2"
 
+    # Send the registered redirect_uri unchanged. social-core's BaseOAuth2 default
+    # (REDIRECT_STATE = True) appends ?redirect_state=<state> for providers that do
+    # not return the state parameter; ours do, and django-oauth-toolkit >= 3.4.1
+    # rejects the extra parameter because it matches redirect URIs exactly
+    # (RFC 9700 section 2.1). The state parameter still protects against CSRF.
+    REDIRECT_STATE = False
+
     ID_KEY = "username"
     REQUIRES_EMAIL_VALIDATION = False
 
