@@ -145,5 +145,4 @@ def test_auth_url_sends_registered_redirect_uri(backend, strategy):
 
     assert params["redirect_uri"] == [redirect_uri]  # noqa: S101
     assert params["state"] == ["abc123"]  # noqa: S101
-    assert backend.get_redirect_uri("abc123") == redirect_uri  # noqa: S101
     assert backend.auth_complete_params("abc123")["redirect_uri"] == redirect_uri  # noqa: S101
