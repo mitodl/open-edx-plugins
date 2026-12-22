@@ -298,7 +298,8 @@ class TestSysAdminMongoCourseImport(SysadminBaseTestCase):
 
     def test_anonymous_user_redirected(self):
         """
-        Logged-out users are sent to /404 instead of raising a 500.
+        Logged-out users are sent to /404 on every page. The dashboard and
+        git logs pages used to raise a 500.
         """
         for url in (
             reverse("sysadmin:sysadmin"),
@@ -311,9 +312,10 @@ class TestSysAdminMongoCourseImport(SysadminBaseTestCase):
             ),
             reverse("sysadmin:users"),
         ):
-            response = self.client.get(url)
-            assert response.status_code == 302, url  # noqa: PLR2004
-            assert response.url == "/404", url
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                assert response.status_code == 302  # noqa: PLR2004
+                assert response.url == "/404"
 
     def test_gitlog_courseteam_access(self):
         """
