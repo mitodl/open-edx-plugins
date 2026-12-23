@@ -16,6 +16,8 @@ from crum import get_current_request
 from django.apps import apps
 from django.db.models.signals import post_save
 
+from ol_openedx_logging.request_info import request_addresses
+
 
 def log_user_task_created(
     *,
@@ -25,19 +27,14 @@ def log_user_task_created(
 ) -> None:
     """Log who started a new user task, from where, and its Celery task ID.
 
-    ``x_forwarded_for`` is the whole header, unparsed: a client can put its own values
-    first, and only the ones our proxies add at the end can be trusted. Both
-    addresses are ``None`` when another task started this one.
+    Both addresses are ``None`` when another task started this one.
     """
     if not created:
         return
-    request = get_current_request()
-    meta = request.META if request else {}
     structlog.get_logger(__name__).info(
         "user_task_created",
         user_id=instance.user_id,
-        remote_addr=meta.get("REMOTE_ADDR"),
-        x_forwarded_for=meta.get("HTTP_X_FORWARDED_FOR"),
+        **request_addresses(get_current_request()),
         task_name=instance.name,
         task_class=str(instance.task_class),
         task_id=instance.task_id,

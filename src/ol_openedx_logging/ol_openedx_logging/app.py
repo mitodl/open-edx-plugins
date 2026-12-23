@@ -41,7 +41,7 @@ class EdxLoggingCMS(AppConfig):
     plugin_app = {
         "settings_config": {
             "cms.djangoapp": {
-                "production": {"relative_path": "settings.production"},
+                "production": {"relative_path": "settings.cms_production"},
             }
         }
     }
