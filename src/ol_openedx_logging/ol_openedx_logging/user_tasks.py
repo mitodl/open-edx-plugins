@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 from crum import get_current_request
+from django.apps import apps
 from django.db.models.signals import post_save
 
 
@@ -24,9 +25,9 @@ def log_user_task_created(
 ) -> None:
     """Log who started a new user task, from where, and its Celery task ID.
 
-    ``x_forwarded_for`` is the whole header. A client can send its own values, and
-    each proxy adds the address it saw to the end. Both addresses are ``None`` when
-    another task started this one.
+    ``x_forwarded_for`` is the whole header, unparsed: a client can put its own values
+    first, and only the ones our proxies add at the end can be trusted. Both
+    addresses are ``None`` when another task started this one.
     """
     if not created:
         return
@@ -46,11 +47,15 @@ def log_user_task_created(
 def connect_user_task_logging() -> None:
     """Log new user tasks, if django-user-tasks is installed.
 
-    The sender is a string, so Django connects the receiver when the model loads
-    and does nothing if it never does.
+    Call this from ``AppConfig.ready()``, once every model is loaded. A string
+    sender would fail Django's system checks (``signals.E001``) without the app.
     """
+    try:
+        user_task_status = apps.get_model("user_tasks", "UserTaskStatus")
+    except LookupError:
+        return
     post_save.connect(
         log_user_task_created,
-        sender="user_tasks.UserTaskStatus",
+        sender=user_task_status,
         dispatch_uid="ol_openedx_logging.user_task_created",
     )

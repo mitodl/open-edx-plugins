@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import crum
 import pytest
-from django.db import models
+from django.apps import apps
+from django.core.checks import run_checks
 from django.db.models.signals import post_save
 from django.test import RequestFactory
 from ol_openedx_logging.app import EdxLoggingCMS, EdxLoggingLMS
@@ -22,31 +23,32 @@ TASK = SimpleNamespace(
 )
 
 
-class UserTaskStatus(models.Model):
-    """Stands in for the django-user-tasks model, which these settings don't install."""
-
-    class Meta:
-        """Give the model the label the receiver is connected to."""
-
-        app_label = "user_tasks"
-
-    def __str__(self):
-        """Return the row's ID."""
-        return str(self.pk)
-
-
 @pytest.fixture(params=[EdxLoggingCMS, EdxLoggingLMS])
-def _ready_app(request):
-    """Start the plugin as the LMS and Studio do, and disconnect it afterwards."""
-    request.param("ol_openedx_logging", ol_openedx_logging).ready()
-    yield
+def plugin(request):
+    """Return the plugin's app config for Studio and for the LMS."""
+    return request.param("ol_openedx_logging", ol_openedx_logging)
+
+
+@pytest.fixture
+def user_task_status(plugin, settings):
+    """Start the plugin with user_tasks installed, and disconnect it afterwards."""
+    settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, "tests.user_tasks"]
+    model = apps.get_model("user_tasks", "UserTaskStatus")
+    plugin.ready()
+    yield model
     assert post_save.disconnect(
-        sender=UserTaskStatus, dispatch_uid="ol_openedx_logging.user_task_created"
+        sender=model, dispatch_uid="ol_openedx_logging.user_task_created"
     )
 
 
-@pytest.mark.usefixtures("_ready_app")
-def test_new_user_task_is_logged_with_the_user_and_address():
+def test_plugin_starts_without_django_user_tasks(plugin):
+    """Django's system checks pass when the user_tasks app isn't installed."""
+    plugin.ready()
+
+    assert run_checks() == []
+
+
+def test_new_user_task_is_logged_with_the_user_and_address(user_task_status):
     """Creating a row logs who started the task, and later saves log nothing."""
     http_request = RequestFactory().post(
         "/import/", REMOTE_ADDR="10.0.0.7", HTTP_X_FORWARDED_FOR="203.0.113.9, 10.0.0.1"
@@ -55,8 +57,8 @@ def test_new_user_task_is_logged_with_the_user_and_address():
     with capture_logs() as logs:
         crum.set_current_request(http_request)
         try:
-            post_save.send(sender=UserTaskStatus, instance=TASK, created=True)
-            post_save.send(sender=UserTaskStatus, instance=TASK, created=False)
+            post_save.send(sender=user_task_status, instance=TASK, created=True)
+            post_save.send(sender=user_task_status, instance=TASK, created=False)
         finally:
             crum.set_current_request(None)
 
@@ -74,10 +76,9 @@ def test_new_user_task_is_logged_with_the_user_and_address():
     ]
 
 
-@pytest.mark.usefixtures("_ready_app")
-def test_task_started_outside_a_request_is_logged_without_an_address():
+def test_task_started_outside_a_request_is_logged_without_an_address(user_task_status):
     """A task started by another task still logs its user."""
     with capture_logs() as logs:
-        post_save.send(sender=UserTaskStatus, instance=TASK, created=True)
+        post_save.send(sender=user_task_status, instance=TASK, created=True)
 
     assert [(log["user_id"], log["remote_addr"]) for log in logs] == [(42, None)]
