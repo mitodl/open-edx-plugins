@@ -1,6 +1,15 @@
 Changelog
 =========
 
+[0.2.0] - 2026-12-23
+---------------------
+
+Added
+~~~~~
+- ``copy_video_thumbnails`` accepts an ``s3://bucket/prefix/`` source, read with
+  the target instance's AWS credentials, so the source bucket doesn't have to be
+  public.
+
 [0.1.0] - 2026-11-24
 ---------------------
 
