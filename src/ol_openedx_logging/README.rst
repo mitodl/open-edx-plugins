@@ -16,3 +16,12 @@ When a user starts an asynchronous task, such as a course import, the plugin log
 ``user_task_created`` event with ``user_id``, ``remote_addr``, ``x_forwarded_for``,
 ``task_name``, ``task_class`` and ``task_id``. When OpenTelemetry instruments both
 Django and Celery, it has the same ``trace_id`` as the task's own log lines.
+
+Export to Git
+#############
+
+When a user pushes a course from Studio's "Export to Git" page, the plugin logs a
+``git_export_requested`` event with ``user_id``, ``remote_addr``, ``x_forwarded_for``,
+``course_id`` and ``repository_host``. It is logged before the push starts, so it doesn't
+say whether the push succeeded. The full ``giturl`` is never logged, because it can hold a
+password.
