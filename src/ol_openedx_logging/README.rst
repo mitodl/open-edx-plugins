@@ -8,3 +8,10 @@ Version Compatibility
 
 For this plugin's compatibility with Open edX, see the
 `Open edX Release Compatibility table <../../docs#open-edx-release-compatibility>`_.
+
+User Tasks
+##########
+
+When a user starts an asynchronous task, such as a course import, the plugin logs a
+``user_task_created`` event with ``user_id``, ``task_name``, ``task_class`` and
+``task_id``. It has the same ``trace_id`` as the task's own log lines when tracing is on.

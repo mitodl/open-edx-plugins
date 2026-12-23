@@ -24,9 +24,13 @@ class EdxLoggingLMS(AppConfig):
     def ready(self) -> None:
         """Configure structlog and wire up Celery worker logging."""
         from ol_openedx_logging.logging import configure_structlog  # noqa: PLC0415
+        from ol_openedx_logging.user_tasks import (  # noqa: PLC0415
+            connect_user_task_logging,
+        )
 
         configure_structlog()
         _connect_celery_signal()
+        connect_user_task_logging()
 
 
 class EdxLoggingCMS(AppConfig):
@@ -45,9 +49,13 @@ class EdxLoggingCMS(AppConfig):
     def ready(self) -> None:
         """Configure structlog and wire up Celery worker logging."""
         from ol_openedx_logging.logging import configure_structlog  # noqa: PLC0415
+        from ol_openedx_logging.user_tasks import (  # noqa: PLC0415
+            connect_user_task_logging,
+        )
 
         configure_structlog()
         _connect_celery_signal()
+        connect_user_task_logging()
 
 
 def _connect_celery_signal() -> None:
