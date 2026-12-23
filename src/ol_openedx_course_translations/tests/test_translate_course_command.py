@@ -176,3 +176,33 @@ def test_only_subtitles_rejects_a_missing_target_run():
             )
     subtitles.assert_not_called()
     assert not CourseTranslationLog.objects.exists()
+
+
+@pytest.mark.django_db
+def test_dub_with_missing_dubbing_settings_fails_before_translating(steps):
+    with pytest.raises(CommandError, match="COURSE_DUBBING_OPENROUTER_API_KEY"):
+        run(yes=True, dub=True)
+    steps["_export_source_course"].assert_not_called()
+
+
+@pytest.mark.django_db
+def test_dub_with_settings_translates_then_queues_dubs(steps, settings):
+    settings.COURSE_DUBBING = {
+        "storage_bucket": "bucket",
+        "mediaconvert_queue_arn": "q",
+        "mediaconvert_role_arn": "r",
+        "voices": {"fr": "fr-voice"},
+    }
+    settings.COURSE_DUBBING_OPENROUTER_API_KEY = "test-key"  # pragma: allowlist secret
+    with mock.patch.object(translate_course.Command, "_queue_dubs") as queue_dubs:
+        run(yes=True, dub=True)
+        run(yes=True, dub=True, no_swap=True)
+    assert steps["_export_source_course"].call_count == 2  # noqa: PLR2004
+    assert [c.kwargs["swap"] for c in queue_dubs.call_args_list] == [True, False]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("steps")
+def test_no_swap_needs_dub():
+    with pytest.raises(CommandError, match="--no-swap only applies with --dub"):
+        run(yes=True, no_swap=True)

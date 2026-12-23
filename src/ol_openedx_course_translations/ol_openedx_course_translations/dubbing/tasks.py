@@ -45,6 +45,7 @@ from ol_openedx_course_translations.dubbing.api import (
     undo_course_swap,
 )
 from ol_openedx_course_translations.dubbing.conf import (
+    config_error,
     dubbing_settings,
     openrouter_api_key,
 )
@@ -200,6 +201,9 @@ def _build_track(dub: DubbedVideo, pcms, plan, duration: float, path: Path) -> f
 # A replaced dub version stays this long for viewers mid-playback and caches.
 OLD_VERSION_GRACE = timedelta(days=1)
 POLL_DB_RETRIES = 10
+# An auto-swap waits this many polls without any of the run's dubs finishing
+# (two days at the default poll_seconds), then swaps whatever is ready.
+SWAP_WATCH_MAX_POLLS = 2 * MAX_POLLS
 
 # Speech may end this far past the video before it counts as cut off.
 OVERRUN_TOLERANCE_S = 0.25
@@ -239,13 +243,6 @@ def _fit_plan(
             )
             raise DubbingError(msg)
         max_speed = min(round(max_speed + 0.1, 2), HARD_MAX_SPEED)
-
-
-REQUIRED_SETTINGS = (
-    "storage_bucket",
-    "mediaconvert_queue_arn",
-    "mediaconvert_role_arn",
-)
 
 
 def _claim(task, dubbed_video_id: int, *, takeover: bool) -> bool:
@@ -288,10 +285,10 @@ def dub_video_task(self, dubbed_video_id: int, takeover: bool = False) -> None: 
         logger.info("Dub %s is not pending; skipping", dubbed_video_id)
         return
     dub = DubbedVideo.objects.get(pk=dubbed_video_id)
-    conf = dubbing_settings()
-    if missing := [name for name in REQUIRED_SETTINGS if not conf[name]]:
-        _fail(dub, f"COURSE_DUBBING is missing {', '.join(missing)}")
+    if error := config_error():
+        _fail(dub, error)
         return
+    conf = dubbing_settings()
     bucket = conf["storage_bucket"]
     version = dub.version + 1
     folder = storage_folder(dub, version)
@@ -637,14 +634,118 @@ def _redub_if_requested(dub: DubbedVideo) -> None:
         DubbedVideo.objects.filter(pk=dub.pk).update(redub_after_job=False)
     except Exception:
         logger.exception("Could not re-dub %s after its job; re-dub it by hand", dub)
+        # Don't leave the run's auto-swap waiting on a re-dub that never comes.
+        DubbedVideo.objects.filter(pk=dub.pk).update(redub_after_job=False)
 
 
 @shared_task(name="dub_course_videos_task")
 def dub_course_videos_task(course_id: str, force: bool = False) -> dict:  # noqa: FBT001, FBT002
-    """Queue dubs for a course run (admin action entry point)."""
+    """Queue dubs for a course run, and its swap (admin action entry point)."""
     counts = queue_course_dubs(CourseKey.from_string(course_id), force=force)
     logger.info("Dubbing %s: %s", course_id, dict(counts))
     return dict(counts)
+
+
+def queue_swap_watch(args: list, countdown: int = 0) -> None:
+    """Queue a swap_when_dubbed check; on a broker error, say what to do."""
+    try:
+        swap_when_dubbed.apply_async(
+            args=args,
+            queue=dubbing_settings()["poll_queue"],
+            countdown=countdown,
+        )
+    except Exception:
+        # The dubs carry on; only the automatic swap is lost.
+        logger.exception(
+            "Could not queue the auto-swap of %s; run swap_dubbed_videos when "
+            "its dubs finish",
+            args[0],
+        )
+
+
+@shared_task(name="swap_when_dubbed")
+def swap_when_dubbed(
+    course_id: str,
+    language: str,
+    video_ids: list[str],
+    attempt: int = 1,
+    waiting: int | None = None,
+) -> None:
+    """
+    Swap a run's videos to their dubs once none of its dubs is in progress.
+
+    Re-queues itself every ``poll_seconds`` until then, passing on how many
+    dubs it is ``waiting`` for. After SWAP_WATCH_MAX_POLLS checks in which no
+    dub finished, it swaps whatever is ready and logs the dubs still in
+    progress. Only dubs with a live version are swapped in, so a
+    first dub that failed leaves its block on the source video.
+    """
+    try:
+        in_progress = list(
+            DubbedVideo.objects.filter(
+                Q(
+                    status__in=(
+                        DubbedVideo.Status.PENDING,
+                        DubbedVideo.Status.SPEAKING,
+                        DubbedVideo.Status.TRANSCODING,
+                    )
+                )
+                # Ready, but a forced re-dub of a newer transcript follows.
+                | Q(status=DubbedVideo.Status.READY, redub_after_job=True),
+                language=language,
+                source_edx_video_id__in=video_ids,
+            ).values_list("source_edx_video_id", flat=True)
+        )
+    except DatabaseError:
+        # A database blip (e.g. a failover) must not end the watch: check again.
+        logger.exception("Auto-swap of %s could not check its dubs", course_id)
+        in_progress = None
+    if in_progress and waiting is not None and len(in_progress) < waiting:
+        attempt = 1  # A dub finished: the run is moving, not stuck.
+    if in_progress != [] and attempt < SWAP_WATCH_MAX_POLLS:
+        waiting = waiting if in_progress is None else len(in_progress)
+        queue_swap_watch(
+            [course_id, language, video_ids, attempt + 1, waiting],
+            countdown=dubbing_settings()["poll_seconds"],
+        )
+        return
+    if in_progress != []:
+        logger.error(
+            "Auto-swap of %s stopped waiting for its dubs (in progress: %s); "
+            "swapping the ready ones. Re-dub the stuck ones with --force, then "
+            "swap again",
+            course_id,
+            ", ".join(in_progress[:10]) if in_progress else "could not check",
+        )
+    course_key = CourseKey.from_string(course_id)
+    try:
+        counts = swap_course(course_key, language=language, source_ids=video_ids)
+        # Split can discard a bulk write that collided with a Studio save
+        # (see _settle_undo_rows); a second pass re-applies what was lost.
+        if counts["swapped"] and (
+            lost := swap_course(course_key, language=language, source_ids=video_ids)[
+                "swapped"
+            ]
+        ):
+            logger.warning(
+                "Auto-swap %s: re-applied %d swaps lost to concurrent edits",
+                course_id,
+                lost,
+            )
+    except Exception:
+        # Safe to re-run: blocks already on their dub count as already_swapped.
+        logger.exception("Auto-swap of %s failed; run swap_dubbed_videos", course_id)
+        return
+    if counts["left_unpublished"] or counts["dub_missing_in_val"]:
+        # Nobody reads an automatic swap's counts; these need a person.
+        logger.warning(
+            "Auto-swap %s: %s. Publish the unpublished blocks, re-dub the dubs "
+            "missing in VAL, then swap again",
+            course_id,
+            dict(counts),
+        )
+        return
+    logger.info("Auto-swap %s: %s", course_id, dict(counts))
 
 
 @shared_task(name="swap_dubbed_videos_task")

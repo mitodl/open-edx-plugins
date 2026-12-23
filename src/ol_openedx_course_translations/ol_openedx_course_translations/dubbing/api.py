@@ -20,7 +20,10 @@ from ol_openedx_course_translations.dubbing.aws import (
     MP4_BITRATE,
     MP4_FILENAME,
 )
-from ol_openedx_course_translations.dubbing.conf import dubbing_settings
+from ol_openedx_course_translations.dubbing.conf import (
+    config_error,
+    dubbing_settings,
+)
 from ol_openedx_course_translations.models import DubbedVideo, DubbedVideoSwap
 from ol_openedx_course_translations.utils.course_translations import LanguageCode
 
@@ -103,6 +106,17 @@ def course_source_video_ids(course_key: CourseKey) -> list[str]:
     return list(dict.fromkeys(sources.get(v, v) for v in block_ids))
 
 
+def on_commit(func) -> None:
+    """
+    Run ``func`` after the transaction commits.
+
+    In a bulk admin action (one transaction), one failed send must not skip
+    the sends after it; in autocommit the error reaches the caller.
+    """
+    robust = transaction.get_connection().in_atomic_block
+    transaction.on_commit(func, robust=robust)
+
+
 def queue_dub(dub: DubbedVideo) -> bool:
     """
     Mark a dub pending and queue its task after the transaction commits.
@@ -115,26 +129,49 @@ def queue_dub(dub: DubbedVideo) -> bool:
         dub_video_task,
     )
 
+    queued_at = timezone.now()
     updated = DubbedVideo.objects.filter(
         pk=dub.pk, status=dub.status, updated_at=dub.updated_at
     ).update(
         status=DubbedVideo.Status.PENDING,
         error="",
         redub_after_job=False,
-        updated_at=timezone.now(),
+        updated_at=queued_at,
     )
     if not updated:
         return False
     dub.refresh_from_db()
     queue = dubbing_settings()["queue"]
-    transaction.on_commit(
-        lambda: dub_video_task.apply_async(args=[dub.pk], queue=queue)
-    )
+
+    def send():
+        try:
+            dub_video_task.apply_async(args=[dub.pk], queue=queue)
+        except Exception:
+            # Not left pending with no task (an auto-swap would wait on it);
+            # the live version, if any, keeps playing. Only this attempt's
+            # row: a newer queueing or a worker's claim has moved updated_at.
+            DubbedVideo.objects.filter(
+                pk=dub.pk, status=DubbedVideo.Status.PENDING, updated_at=queued_at
+            ).update(
+                status=DubbedVideo.Status.FAILED,
+                error="Could not queue the dub task; run the dub again",
+                updated_at=timezone.now(),
+            )
+            raise
+
+    on_commit(send)
     return True
 
 
 def check_dubbable(course_key: CourseKey, language: str | None = None) -> str:
-    """Return the run's BCP47 language; raise DubbingError if it has no voice."""
+    """
+    Return the run's BCP47 language.
+
+    Raises DubbingError if dubbing is not configured (so nothing is queued
+    only to fail on the worker) or the language has no voice.
+    """
+    if error := config_error():
+        raise DubbingError(error)
     language = course_language(course_key, language)
     if language not in dubbing_settings()["voices"]:
         msg = f"No TTS voice configured for {language}"
@@ -154,7 +191,7 @@ def resume_polling(dub: DubbedVideo) -> None:
     )
 
     queue = dubbing_settings()["poll_queue"]
-    transaction.on_commit(lambda: poll_dub_job.apply_async(args=[dub.pk], queue=queue))
+    on_commit(lambda: poll_dub_job.apply_async(args=[dub.pk], queue=queue))
 
 
 def requeue_stuck_or_failed(dub: DubbedVideo) -> str:
@@ -177,7 +214,9 @@ def requeue_stuck_or_failed(dub: DubbedVideo) -> str:
     return "queued" if queue_dub(dub) else "in_progress"
 
 
-def _queue_video_dub(video_id: str, language: str, *, force: bool) -> str:
+def _queue_video_dub(  # noqa: PLR0911
+    video_id: str, language: str, *, force: bool, swap: bool = True
+) -> str:
     """Queue one video's dub if it needs one; return the outcome."""
     transcript = get_transcript(video_id, language)
     if transcript is None:
@@ -196,16 +235,14 @@ def _queue_video_dub(video_id: str, language: str, *, force: bool) -> str:
             return "up_to_date"
         if not force:
             return "stale"
-    try:
-        outcome = requeue_stuck_or_failed(dub)
-    except Exception:
-        # A transcoding dub still has a MediaConvert job; keep it so a
-        # re-run resumes polling instead of paying for a new dub.
-        if dub.status != DubbedVideo.Status.TRANSCODING:
-            dub.status = DubbedVideo.Status.FAILED
-            dub.error = "Could not queue the dub task; run the dub again"
-            dub.save(update_fields=["status", "error", "updated_at"])
-        raise
+    if not swap and dub.swaps.exists():
+        # A re-dub replaces the audio behind the same VAL id, so it would go
+        # live in every run already playing this dub, unchecked. Undo deletes
+        # a row once draft and published are restored; one kept inactive means
+        # the published block (or a draft) may still play the dub.
+        return "live_not_redubbed"
+    # queue_dub fails the dub itself if its task can't be sent.
+    outcome = requeue_stuck_or_failed(dub)
     if outcome in ("resumed_polling", "in_progress"):
         return _redub_after_running_job(dub.pk, transcript) or outcome
     return outcome
@@ -238,7 +275,11 @@ def _redub_after_running_job(dub_pk: int, transcript: bytes) -> str | None:
 
 
 def queue_course_dubs(
-    course_key: CourseKey, *, language: str | None = None, force: bool = False
+    course_key: CourseKey,
+    *,
+    language: str | None = None,
+    force: bool = False,
+    swap: bool = True,
 ) -> Counter:
     """
     Queue a dub for every video in the course that needs one.
@@ -248,19 +289,30 @@ def queue_course_dubs(
     current transcript (a pending dub is queued again; the task's claim
     keeps it from running twice). A ready dub made from an older transcript is stale:
     it is reported, and re-dubbed only with ``force``. ``force`` also
-    re-queues dubs whose worker or poll chain died. Returns counts by outcome.
+    re-queues dubs whose worker or poll chain died. With ``swap``, once no dub
+    of the run is in progress (or the watch times out), its videos are
+    swapped to their ready dubs. Returns counts by outcome.
     """
     language = check_dubbable(course_key, language)
     counts: Counter = Counter()
-    for video_id in course_source_video_ids(course_key):
+    video_ids = course_source_video_ids(course_key)
+    for video_id in video_ids:
         try:
-            outcome = _queue_video_dub(video_id, language, force=force)
+            outcome = _queue_video_dub(video_id, language, force=force, swap=swap)
         except Exception:
             # One bad video (a VAL read error, a broker hiccup) must not stop
             # the rest of the course; a re-run picks it up again.
             logger.exception("Could not queue a dub for %s", video_id)
             outcome = "queue_failed"
         counts[outcome] += 1
+    if not swap:
+        return counts
+    from ol_openedx_course_translations.dubbing.tasks import (  # noqa: PLC0415
+        queue_swap_watch,
+    )
+
+    # After commit, so the watcher sees the dubs just marked pending.
+    on_commit(lambda: queue_swap_watch([str(course_key), language, video_ids]))
     return counts
 
 
@@ -424,9 +476,12 @@ def swap_course(
     *,
     language: str | None = None,
     dry_run: bool = False,
+    source_ids: list[str] | None = None,
 ) -> Counter:
     """
     Switch every video block that has a ready dub over to the dub.
+
+    ``source_ids`` limits it to the dubs of those source videos.
 
     Saves each block's video id, html5 sources, transcripts and YouTube ids for
     undo (replacing any older saved row for the block, e.g. after a re-import),
@@ -442,7 +497,9 @@ def swap_course(
         d.source_edx_video_id: d
         # A dub whose re-dub is pending or failed still has a live version.
         for d in DubbedVideo.objects.filter(
-            language=language, live_version__isnull=False
+            language=language,
+            live_version__isnull=False,
+            **({} if source_ids is None else {"source_edx_video_id__in": source_ids}),
         ).defer("dubbed_transcript")
     }
     by_dub_id = {d.dubbed_edx_video_id: d for d in ready.values()}
