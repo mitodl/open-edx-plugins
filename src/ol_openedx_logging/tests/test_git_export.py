@@ -110,6 +110,24 @@ def test_push_for_an_unknown_course_is_logged():
 
 
 @pytest.mark.usefixtures("giturl")
+@pytest.mark.parametrize("course_id", ["a+b+c", "course-v1:Broken+Course+Run"])
+def test_push_is_logged_when_the_course_cannot_be_loaded(course_id, monkeypatch):
+    """A bad course ID or a modulestore error costs the host, not the event."""
+
+    def broken_store():
+        raise RuntimeError
+
+    module = sys.modules["xmodule.modulestore.django"]
+    monkeypatch.setattr(module, "modulestore", broken_store)
+
+    logs = _get(f"/export_git/{course_id}?action=push")
+
+    assert [(log["course_id"], log["repository_host"]) for log in logs] == [
+        (course_id, None)
+    ]
+
+
+@pytest.mark.usefixtures("giturl")
 @pytest.mark.parametrize(
     ("url", "user"),
     [
@@ -133,6 +151,15 @@ def test_other_requests_are_not_logged(url, user):
         ("https://[broken/repo.git", None),
         ("file:///srv/repo.git", None),
         ("/srv/repo.git", None),
+        # Malformed or refused URLs, where part of a credential could pass for the host.
+        ("https://someone:ab/cd@git.example.com/o/r.git", None),
+        ("https://someone:ab#cd@git.example.com/o/r.git", None),
+        ("https://someone:ab?cd@git.example.com/o/r.git", None),
+        ("https://token/part@git.example.com/o/r.git", None),
+        ("https://token", None),
+        ("https://token@git.example.com/o/r.git", None),
+        ("someone:pa/ss@git.example.com:o/r.git", None),
+        ("token:o/r.git", None),
     ],
 )
 def test_repository_host(url, host):

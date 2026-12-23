@@ -6,6 +6,7 @@ edx-platform doesn't log the user or the target.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -19,28 +20,48 @@ if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponse
 
 
-def repository_host(giturl: str) -> str | None:
-    """Return the host of a git URL, which is the only part safe to log.
+# user@host:path, git's scp-like syntax.
+SCP_LIKE_URL = re.compile(r"[^/@]+@(?P<host>[\w.-]+):[^@]*")
 
-    An https ``giturl`` has to carry a username and password.
+
+def repository_host(giturl: str) -> str | None:
+    """Return the host of a git URL, or ``None`` if it can't be told from a credential.
+
+    An https ``giturl`` has to carry a username and password. In a malformed one,
+    e.g. with an unescaped ``/`` in the password, part of the credential sits where
+    the host belongs, so anything but a well-formed URL returns ``None``.
     """
-    if "://" in giturl:
-        try:
-            return urlsplit(giturl).hostname
-        except ValueError:
-            return None
-    # scp-like syntax: user@host:path
-    if ":" not in giturl:
+    if "://" not in giturl:
+        match = SCP_LIKE_URL.fullmatch(giturl)
+        return match["host"] if match else None
+    try:
+        parts = urlsplit(giturl)
+    except ValueError:
         return None
-    return giturl.split("/", 1)[0].rpartition("@")[2].partition(":")[0]
+    if "@" in f"{parts.path}{parts.query}{parts.fragment}" or not parts.username:
+        return None
+    # The same rule the export applies: without both, the push is refused.
+    if parts.scheme in ("http", "https") and not parts.password:
+        return None
+    return parts.hostname
 
 
 def course_repository_host(course_id: str) -> str | None:
-    """Return the host of the course's ``giturl``, if it has one."""
+    """Return the host of the course's ``giturl``, if it has a usable one."""
     from opaque_keys.edx.keys import CourseKey  # noqa: PLC0415
     from xmodule.modulestore.django import modulestore  # noqa: PLC0415
 
-    course = modulestore().get_course(CourseKey.from_string(course_id))
+    try:
+        course = modulestore().get_course(CourseKey.from_string(course_id))
+    except Exception as exc:  # noqa: BLE001
+        # The view reports the failure after its own access check. Here it must
+        # not cost us the event.
+        structlog.get_logger(__name__).warning(
+            "git_export_course_lookup_failed",
+            course_id=course_id,
+            error=type(exc).__name__,
+        )
+        return None
     giturl = course.giturl if course else None
     return repository_host(giturl) if giturl else None
 

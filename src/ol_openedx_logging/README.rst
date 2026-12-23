@@ -23,5 +23,6 @@ Export to Git
 When a user pushes a course from Studio's "Export to Git" page, the plugin logs a
 ``git_export_requested`` event with ``user_id``, ``remote_addr``, ``x_forwarded_for``,
 ``course_id`` and ``repository_host``. It is logged before the push starts, so it doesn't
-say whether the push succeeded. The full ``giturl`` is never logged, because it can hold a
-password.
+say whether the push succeeded. The event has only the host of the
+``giturl``, because the URL can hold a password. edx-platform's own ``git_export_utils`` logs
+the whole URL.
