@@ -6,7 +6,7 @@ readme = "README.rst"
 authors = [{ name = "MIT Office of Digital Learning" }]
 license = "BSD-3-Clause"
 requires-python = ">=3.11"
-dependencies = ["Django>=5.2", "structlog>=24.0.0"]
+dependencies = ["Django>=5.2", "django-crum>=0.7.9", "structlog>=24.0.0"]
 
 [project.entry-points."lms.djangoapp"]
 ol_openedx_logging = "ol_openedx_logging.app:EdxLoggingLMS"

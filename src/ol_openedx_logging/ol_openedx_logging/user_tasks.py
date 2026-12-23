@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
+from crum import get_current_request
 from django.db.models.signals import post_save
 
 
@@ -21,12 +22,21 @@ def log_user_task_created(
     created: bool,
     **_kwargs: Any,
 ) -> None:
-    """Log the user, name and Celery task ID of a new ``UserTaskStatus`` row."""
+    """Log who started a new user task, from where, and its Celery task ID.
+
+    ``x_forwarded_for`` is the whole header. A client can send its own values, and
+    each proxy adds the address it saw to the end. Both addresses are ``None`` when
+    another task started this one.
+    """
     if not created:
         return
+    request = get_current_request()
+    meta = request.META if request else {}
     structlog.get_logger(__name__).info(
         "user_task_created",
         user_id=instance.user_id,
+        remote_addr=meta.get("REMOTE_ADDR"),
+        x_forwarded_for=meta.get("HTTP_X_FORWARDED_FOR"),
         task_name=instance.name,
         task_class=str(instance.task_class),
         task_id=instance.task_id,

@@ -2745,12 +2745,14 @@ version = "0.5.0"
 source = { editable = "src/ol_openedx_logging" }
 dependencies = [
     { name = "django" },
+    { name = "django-crum" },
     { name = "structlog" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "django", specifier = ">=5.2" },
+    { name = "django-crum", specifier = ">=0.7.9" },
     { name = "structlog", specifier = ">=24.0.0" },
 ]
 
