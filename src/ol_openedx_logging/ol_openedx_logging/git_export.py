@@ -38,10 +38,10 @@ def repository_host(giturl: str) -> str | None:
         parts = urlsplit(giturl)
     except ValueError:
         return None
-    if "@" in f"{parts.path}{parts.query}{parts.fragment}" or not parts.username:
+    if "@" in f"{parts.path}{parts.query}{parts.fragment}":
         return None
     # The same rule the export applies: without both, the push is refused.
-    if parts.scheme in ("http", "https") and not parts.password:
+    if parts.scheme in ("http", "https") and not (parts.username and parts.password):
         return None
     return parts.hostname
 

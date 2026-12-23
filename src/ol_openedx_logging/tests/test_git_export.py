@@ -148,6 +148,8 @@ def test_other_requests_are_not_logged(url, user):
         ("git@github.example.com:org/repo.git", "github.example.com"),
         ("someone:pw@git.example.com:org/repo.git", "git.example.com"),
         ("ssh://git@git.example.com:2222/org/repo.git", "git.example.com"),
+        ("ssh://git.example.com/org/repo.git", "git.example.com"),
+        ("ssh://someone:pa/ss@git.example.com/org/repo.git", None),
         ("https://[broken/repo.git", None),
         ("file:///srv/repo.git", None),
         ("/srv/repo.git", None),
