@@ -9,6 +9,10 @@ class OLOAuth2(BaseOAuth2):
 
     name = "ol-oauth2"
 
+    # django-oauth-toolkit >= 3.4.1 matches redirect URIs exactly (RFC 9700 2.1) and
+    # rejects social-core's default ?redirect_state=<state>; state still covers CSRF.
+    REDIRECT_STATE = False
+
     ID_KEY = "username"
     REQUIRES_EMAIL_VALIDATION = False
 

@@ -1,7 +1,7 @@
 """Tests for our backend"""
 
 from unittest.mock import MagicMock, patch
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import pytest
 from ol_social_auth.backends import OLOAuth2
@@ -128,3 +128,21 @@ def test_get_metadata_with_discovery_url_and_cache(mocker, backend):
     metadata2 = backend._get_metadata()  # noqa: SLF001
     assert metadata2 == discovery_data  # noqa: S101
     mock_requests.assert_called_once()
+
+
+def test_auth_url_sends_registered_redirect_uri(backend, strategy):
+    """The authorization request carries the redirect_uri unchanged and the state"""
+    redirect_uri = "https://lms.example.com/auth/complete/ol-oauth2/"
+    backend.redirect_uri = redirect_uri
+    strategy.session_get.return_value = None
+    strategy.random_string.return_value = "abc123"
+    strategy.setting.side_effect = lambda name, default=None, backend=None: {  # noqa: ARG005
+        "AUTHORIZATION_URL": "https://app.example.com/oauth2/authorize/",
+        "KEY": "client-id",
+    }.get(name, default)
+
+    params = parse_qs(urlsplit(backend.auth_url()).query)
+
+    assert params["redirect_uri"] == [redirect_uri]  # noqa: S101
+    assert params["state"] == ["abc123"]  # noqa: S101
+    assert backend.auth_complete_params("abc123")["redirect_uri"] == redirect_uri  # noqa: S101
