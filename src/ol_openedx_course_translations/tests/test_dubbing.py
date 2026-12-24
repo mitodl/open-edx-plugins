@@ -35,6 +35,12 @@ DUB_SETTINGS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _openrouter_key(settings):
+    """Dubbing refuses to run without a TTS key; tests that need none clear it."""
+    settings.COURSE_DUBBING_OPENROUTER_API_KEY = "test-key"  # pragma: allowlist secret
+
+
 def _cue(index, text):
     return srt.Subtitle(
         index, dt.timedelta(seconds=index), dt.timedelta(seconds=index + 1), text
@@ -244,6 +250,7 @@ def test_job_settings_adds_external_audio_and_destinations():
 
 
 @pytest.mark.django_db
+@override_settings(COURSE_DUBBING=DUB_SETTINGS)
 @mock.patch.object(
     api, "course_source_video_ids", return_value=["v1", "v2", "v3", "v4"]
 )
@@ -278,11 +285,373 @@ def test_queue_course_dubs_skips_up_to_date_and_reports_stale(
 
 
 @pytest.mark.django_db
+@override_settings(COURSE_DUBBING=DUB_SETTINGS)
 @mock.patch.object(api, "course_language", return_value="ur")
 def test_queue_course_dubs_needs_a_voice(mock_language):
     with pytest.raises(api.DubbingError):
         api.queue_course_dubs(COURSE)
     mock_language.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("dubbing", "key", "missing"),
+    [
+        (DUB_SETTINGS, "", "COURSE_DUBBING_OPENROUTER_API_KEY"),
+        *[
+            ({**DUB_SETTINGS, name: ""}, "k", f"COURSE_DUBBING.{name}")
+            for name in DUB_SETTINGS
+        ],
+    ],
+)
+def test_check_dubbable_needs_every_setting(dubbing, key, missing):
+    with (
+        override_settings(
+            COURSE_DUBBING=dubbing, COURSE_DUBBING_OPENROUTER_API_KEY=key
+        ),
+        mock.patch.object(api, "course_language") as language,
+        pytest.raises(api.DubbingError, match=missing),
+    ):
+        api.check_dubbable(COURSE)
+    language.assert_not_called()
+
+
+@pytest.mark.django_db
+@override_settings(COURSE_DUBBING=DUB_SETTINGS)
+def test_queue_course_dubs_queues_the_swap_after_commit(
+    django_capture_on_commit_callbacks,
+):
+    with (
+        mock.patch.object(api, "course_source_video_ids", return_value=["v1"]),
+        mock.patch.object(api, "course_language", return_value="zh-Hans"),
+        mock.patch.object(api, "get_transcript", return_value=None),
+        mock.patch.object(dubbing_tasks.swap_when_dubbed, "apply_async") as watch,
+    ):
+        # The callbacks list is filled when the block exits.
+        with django_capture_on_commit_callbacks() as callbacks:
+            api.queue_course_dubs(COURSE)
+        watch.assert_not_called()
+        for callback in callbacks:
+            callback()
+    watch.assert_called_once_with(
+        args=[str(COURSE), "zh-Hans", ["v1"]],
+        queue="edx.cms.core.default",
+        countdown=0,
+    )
+
+
+@pytest.mark.django_db
+@override_settings(COURSE_DUBBING=DUB_SETTINGS)
+def test_no_swap_queues_no_auto_swap(django_capture_on_commit_callbacks):
+    with (
+        mock.patch.object(api, "course_source_video_ids", return_value=["v1"]),
+        mock.patch.object(api, "course_language", return_value="zh-Hans"),
+        mock.patch.object(api, "get_transcript", return_value=None),
+        mock.patch.object(dubbing_tasks.swap_when_dubbed, "apply_async") as watch,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        api.queue_course_dubs(COURSE, swap=False)
+    watch.assert_not_called()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("swapped", "expected"),
+    # A dub in VAL but never swapped (a rejected preview) can be re-made; a
+    # row kept inactive by undo means a branch may still play it.
+    [(None, "queued"), (False, "live_not_redubbed"), (True, "live_not_redubbed")],
+)
+def test_no_swap_never_redubs_a_dub_a_run_plays(swapped, expected):
+    dub = DubbedVideo.objects.create(
+        source_edx_video_id="v1",
+        language="zh-Hans",
+        status=DubbedVideo.Status.FAILED,
+        live_version=1,
+    )
+    if swapped is not None:
+        DubbedVideoSwap.objects.create(
+            usage_key=COURSE.make_usage_key("video", "b1"),
+            course_id=COURSE,
+            dubbed_video=dub,
+            old_edx_video_id="v1",
+            old_fields={},
+            active=swapped,
+        )
+    with (
+        mock.patch.object(api, "get_transcript", return_value=b"srt"),
+        mock.patch.object(api, "queue_dub", return_value=True) as queue,
+    ):
+        outcome = api._queue_video_dub("v1", "zh-Hans", force=True, swap=False)  # noqa: SLF001
+    assert outcome == expected
+    assert queue.called is (expected == "queued")
+
+
+@pytest.mark.parametrize(("flag", "swap"), [([], True), (["--no-swap"], False)])
+def test_dub_command_passes_no_swap(flag, swap):
+    from django.core.management import call_command  # noqa: PLC0415
+    from ol_openedx_course_translations.management.commands import (  # noqa: PLC0415
+        dub_course_videos,
+    )
+
+    with mock.patch.object(
+        dub_course_videos, "queue_course_dubs", return_value=Counter(queued=1)
+    ) as queue:
+        call_command("dub_course_videos", str(COURSE), *flag, stdout=mock.Mock())
+    assert queue.call_args.kwargs["swap"] is swap
+
+
+@pytest.mark.django_db
+@override_settings(COURSE_DUBBING=DUB_SETTINGS)
+def test_a_lost_auto_swap_does_not_fail_queueing(django_capture_on_commit_callbacks):
+    with (
+        mock.patch.object(api, "course_source_video_ids", return_value=["v1"]),
+        mock.patch.object(api, "course_language", return_value="zh-Hans"),
+        mock.patch.object(api, "get_transcript", return_value=None),
+        mock.patch.object(
+            dubbing_tasks.swap_when_dubbed,
+            "apply_async",
+            side_effect=ConnectionError("broker down"),
+        ),
+        mock.patch.object(dubbing_tasks.logger, "exception") as log,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        counts = api.queue_course_dubs(COURSE)
+    assert counts == Counter(no_transcript=1)
+    assert "swap_dubbed_videos" in log.call_args.args[0]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("status", "attempt", "swaps", "requeues"),
+    [
+        (DubbedVideo.Status.PENDING, 1, False, True),
+        (DubbedVideo.Status.SPEAKING, 1, False, True),
+        (DubbedVideo.Status.TRANSCODING, 1, False, True),
+        # Out of patience: swap what is ready instead of waiting forever.
+        (DubbedVideo.Status.PENDING, dubbing_tasks.SWAP_WATCH_MAX_POLLS, True, False),
+        (DubbedVideo.Status.FAILED, 1, True, False),
+        (DubbedVideo.Status.READY, 1, True, False),
+    ],
+)
+def test_swap_when_dubbed_waits_for_dubs_in_progress(status, attempt, swaps, requeues):
+    DubbedVideo.objects.create(
+        source_edx_video_id="v1", language="zh-Hans", status=status
+    )
+    # Another language's dub, or another run's video, does not hold it back.
+    DubbedVideo.objects.create(
+        source_edx_video_id="v1", language="es", status=DubbedVideo.Status.SPEAKING
+    )
+    DubbedVideo.objects.create(
+        source_edx_video_id="v9", language="zh-Hans", status=DubbedVideo.Status.SPEAKING
+    )
+    with (
+        mock.patch.object(dubbing_tasks, "swap_course", return_value=Counter()) as swap,
+        mock.patch.object(dubbing_tasks.swap_when_dubbed, "apply_async") as requeue,
+    ):
+        dubbing_tasks.swap_when_dubbed(str(COURSE), "zh-Hans", ["v1"], attempt)
+    assert swap.called is swaps
+    assert requeue.called is requeues
+    if swaps:
+        swap.assert_called_once_with(COURSE, language="zh-Hans", source_ids=["v1"])
+    if requeues:
+        assert requeue.call_args.kwargs == {
+            "args": [str(COURSE), "zh-Hans", ["v1"], 2, 1],
+            "queue": "edx.cms.core.default",
+            "countdown": 60,
+        }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("ready", [True, False])
+def test_swap_when_dubbed_logs_a_lost_chain_or_swap(ready):
+    status = DubbedVideo.Status.READY if ready else DubbedVideo.Status.SPEAKING
+    DubbedVideo.objects.create(
+        source_edx_video_id="v1", language="zh-Hans", status=status
+    )
+    with (
+        mock.patch.object(dubbing_tasks, "swap_course", side_effect=RuntimeError("x")),
+        mock.patch.object(
+            dubbing_tasks.swap_when_dubbed,
+            "apply_async",
+            side_effect=ConnectionError("broker down"),
+        ),
+        mock.patch.object(dubbing_tasks.logger, "exception") as log,
+    ):
+        dubbing_tasks.swap_when_dubbed(str(COURSE), "zh-Hans", ["v1"])
+    assert "swap_dubbed_videos" in log.call_args.args[0]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("waiting", "requeues"), [(2, True), (1, False)])
+def test_swap_when_dubbed_keeps_waiting_while_dubs_finish(waiting, requeues):
+    # At the last attempt, a dub finishing since the previous check restarts
+    # the wait; no progress means the run is stuck, so swap what is ready.
+    DubbedVideo.objects.create(
+        source_edx_video_id="v1", language="zh-Hans", status=DubbedVideo.Status.SPEAKING
+    )
+    with (
+        mock.patch.object(dubbing_tasks, "swap_course", return_value=Counter()) as swap,
+        mock.patch.object(dubbing_tasks.swap_when_dubbed, "apply_async") as requeue,
+    ):
+        dubbing_tasks.swap_when_dubbed(
+            str(COURSE), "zh-Hans", ["v1"], dubbing_tasks.SWAP_WATCH_MAX_POLLS, waiting
+        )
+    assert requeue.called is requeues
+    assert swap.called is not requeues
+    if requeues:
+        assert requeue.call_args.kwargs["args"][3:] == [2, 1]
+
+
+@pytest.mark.django_db
+def test_swap_when_dubbed_waits_for_a_redub_queued_after_the_job():
+    DubbedVideo.objects.create(
+        source_edx_video_id="v1",
+        language="zh-Hans",
+        status=DubbedVideo.Status.READY,
+        redub_after_job=True,
+    )
+    with (
+        mock.patch.object(dubbing_tasks, "swap_course") as swap,
+        mock.patch.object(dubbing_tasks.swap_when_dubbed, "apply_async") as requeue,
+    ):
+        dubbing_tasks.swap_when_dubbed(str(COURSE), "zh-Hans", ["v1"])
+    swap.assert_not_called()
+    requeue.assert_called_once()
+
+
+@pytest.mark.django_db
+def test_a_dub_task_the_broker_rejects_is_failed_not_left_pending(
+    django_capture_on_commit_callbacks,
+):
+    dub = DubbedVideo.objects.create(
+        source_edx_video_id="v1",
+        language="zh-Hans",
+        status=DubbedVideo.Status.READY,
+        live_version=1,
+    )
+    with (
+        mock.patch.object(
+            dubbing_tasks.dub_video_task,
+            "apply_async",
+            side_effect=ConnectionError("broker down"),
+        ),
+        # In a transaction (as in a bulk admin action) the send is robust.
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        api.queue_dub(dub)
+    dub.refresh_from_db()
+    assert dub.status == DubbedVideo.Status.FAILED
+    assert dub.live_version == 1
+
+
+@pytest.mark.django_db
+def test_a_failed_dispatch_leaves_a_newer_attempt_alone(
+    django_capture_on_commit_callbacks,
+):
+    dub = DubbedVideo.objects.create(
+        source_edx_video_id="v1", language="zh-Hans", status=DubbedVideo.Status.FAILED
+    )
+
+    def newer_attempt_then_fail(**_kwargs):
+        # Another queueing re-stamps the row before this send fails.
+        DubbedVideo.objects.filter(pk=dub.pk).update(updated_at=timezone.now())
+        raise ConnectionError
+
+    with (
+        mock.patch.object(
+            dubbing_tasks.dub_video_task,
+            "apply_async",
+            side_effect=newer_attempt_then_fail,
+        ),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        api.queue_dub(dub)
+    dub.refresh_from_db()
+    assert dub.status == DubbedVideo.Status.PENDING
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("atomic", [True, False])
+def test_on_commit_is_robust_only_inside_a_transaction(atomic):
+    with (
+        mock.patch.object(
+            api.transaction,
+            "get_connection",
+            return_value=mock.Mock(in_atomic_block=atomic),
+        ),
+        mock.patch.object(api.transaction, "on_commit") as on_commit,
+    ):
+        api.on_commit(print)
+    assert on_commit.call_args.kwargs["robust"] is atomic
+
+
+@pytest.mark.django_db
+def test_swap_course_scope_skips_other_videos():
+    DubbedVideo.objects.create(
+        source_edx_video_id="other", language="zh-Hans", live_version=1
+    )
+    with mock.patch.object(api, "course_language", return_value="zh-Hans"):
+        counts = api.swap_course(COURSE, language="zh-Hans", source_ids=["v1"])
+    assert counts == Counter()  # nothing in scope is ready, so no block is read
+
+
+@pytest.mark.django_db
+def test_redub_follow_up_failure_releases_the_auto_swap():
+    dub = DubbedVideo.objects.create(
+        source_edx_video_id="v1",
+        language="zh-Hans",
+        status=DubbedVideo.Status.READY,
+        redub_after_job=True,
+    )
+    with mock.patch.object(
+        dubbing_tasks, "get_transcript", side_effect=RuntimeError("VAL down")
+    ):
+        dubbing_tasks._redub_if_requested(dub)  # noqa: SLF001
+    dub.refresh_from_db()
+    assert dub.redub_after_job is False
+
+
+@pytest.mark.django_db
+def test_swap_when_dubbed_reapplies_swaps_lost_to_concurrent_edits():
+    with (
+        mock.patch.object(
+            dubbing_tasks,
+            "swap_course",
+            side_effect=[Counter(swapped=2), Counter(swapped=1, already_swapped=1)],
+        ) as swap,
+        mock.patch.object(dubbing_tasks.logger, "warning") as warning,
+    ):
+        dubbing_tasks.swap_when_dubbed(str(COURSE), "zh-Hans", ["v1"])
+    assert swap.call_count == 2  # noqa: PLR2004
+    assert "lost to concurrent edits" in warning.call_args.args[0]
+
+
+@pytest.mark.django_db
+def test_swap_when_dubbed_checks_again_after_a_database_error():
+    with (
+        mock.patch.object(
+            dubbing_tasks.DubbedVideo.objects,
+            "filter",
+            side_effect=dubbing_tasks.DatabaseError("failover"),
+        ),
+        mock.patch.object(dubbing_tasks, "swap_course") as swap,
+        mock.patch.object(dubbing_tasks.swap_when_dubbed, "apply_async") as requeue,
+    ):
+        dubbing_tasks.swap_when_dubbed(str(COURSE), "zh-Hans", ["v1"])
+    swap.assert_not_called()
+    assert requeue.call_args.kwargs["args"][3] == 2  # noqa: PLR2004
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("problem", ["left_unpublished", "dub_missing_in_val"])
+def test_swap_when_dubbed_warns_about_blocks_left_unpublished(problem):
+    with (
+        mock.patch.object(
+            dubbing_tasks, "swap_course", return_value=Counter({problem: 1})
+        ),
+        mock.patch.object(dubbing_tasks.logger, "warning") as warning,
+    ):
+        dubbing_tasks.swap_when_dubbed(str(COURSE), "zh-Hans", ["v1"])
+    assert "Publish" in warning.call_args.args[0]
 
 
 def test_target_course_key_is_read_from_stats():
@@ -907,6 +1276,7 @@ def test_poll_keeps_polling_through_access_denied_and_shows_it():
     delete_prefix.assert_not_called()
 
 
+@override_settings(COURSE_DUBBING=DUB_SETTINGS)
 @pytest.mark.parametrize(
     ("need_voice", "language", "expected"),
     [(True, "ur", "No TTS voice"), (False, "ur", None), (True, "zh-Hans", None)],
@@ -1018,13 +1388,25 @@ def test_redelivered_task_takes_over_a_silent_speaking_dub(
 
 
 @pytest.mark.django_db
-def test_missing_settings_fail_before_any_cost():
+@pytest.mark.parametrize(
+    ("dubbing", "key", "missing"),
+    [
+        ({}, "test-key", "storage_bucket"),
+        (DUB_SETTINGS, "", "COURSE_DUBBING_OPENROUTER_API_KEY"),
+    ],
+)
+def test_missing_settings_fail_before_any_cost(dubbing, key, missing):
     dub = DubbedVideo.objects.create(source_edx_video_id="src-1", language="zh-Hans")
-    with mock.patch.object(dubbing_tasks, "get_transcript") as get:
+    with (
+        override_settings(
+            COURSE_DUBBING=dubbing, COURSE_DUBBING_OPENROUTER_API_KEY=key
+        ),
+        mock.patch.object(dubbing_tasks, "get_transcript") as get,
+    ):
         dubbing_tasks.dub_video_task.apply(args=[dub.pk])
     dub.refresh_from_db()
     assert dub.status == DubbedVideo.Status.FAILED
-    assert "storage_bucket" in dub.error
+    assert missing in dub.error
     get.assert_not_called()
 
 
@@ -1811,6 +2193,11 @@ def test_reswap_after_import_only_for_runs_still_swapped(swapped):
         swap.return_value = Counter()
         command._reswap_dubs(COURSE, "zh_HANS")  # noqa: SLF001
     assert swap.called is (swapped is True)
+    if swapped is True:
+        # Only the videos already swapped, so dubs held back stay out.
+        assert swap.call_args.kwargs["source_ids"] == [
+            row.dubbed_video.source_edx_video_id
+        ]
 
 
 @pytest.mark.django_db
@@ -2213,6 +2600,17 @@ def test_resume_polling_uses_the_poll_queue(django_capture_on_commit_callbacks):
     ):
         api.resume_polling(dub)
     assert poll.call_args.kwargs["queue"] == "edx.cms.core.default"
+
+
+@override_settings(COURSE_DUBBING={})
+def test_admin_redub_refuses_without_settings():
+    from ol_openedx_course_translations import admin as plugin_admin  # noqa: PLC0415
+
+    modeladmin = mock.Mock()
+    with mock.patch.object(plugin_admin, "requeue_stuck_or_failed") as requeue:
+        plugin_admin.DubbedVideoAdmin.redub(modeladmin, mock.Mock(), [mock.Mock()])
+    requeue.assert_not_called()
+    assert "storage_bucket" in modeladmin.message_user.call_args.args[1]
 
 
 def test_admin_actions_use_the_poll_queue():

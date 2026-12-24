@@ -357,9 +357,11 @@ the copies into the run.
 
 **How it works**
 
-1. ``dub_course_videos`` (or the "Dub the target run's videos" admin action on a
-   translation log) queues one task per video on the ``COURSE_DUBBING["queue"]``
-   Celery queue.
+1. ``dub_course_videos`` (or the "Dub and swap the target run's videos" admin
+   action on a translation log) queues one task per video on the
+   ``COURSE_DUBBING["queue"]`` Celery queue. It refuses to queue anything while
+   ``storage_bucket``, ``mediaconvert_queue_arn``, ``mediaconvert_role_arn`` or
+   ``COURSE_DUBBING_OPENROUTER_API_KEY`` is unset.
 2. The task reads the video's transcript in the run's language from VAL, groups
    the cues into sentences, speaks each sentence with OpenRouter TTS (ElevenLabs
    v4 Turbo by default), stretches each clip (0.8-1.3x, up to 1.6x when a
@@ -377,12 +379,24 @@ the copies into the run.
    (``DubbedVideo`` records which video it dubs) with retimed subtitles. A
    re-dub's previous version is deleted a day later, so viewers mid-playback
    are not cut off.
-5. ``swap_dubbed_videos`` (or its admin action) points the run's video blocks at
-   their dubs, saving the old settings so ``--undo`` restores them. It turns on
+5. Once none of the run's dubs is pending, speaking or transcoding, its video
+   blocks are swapped to their ready dubs. A task re-checks every
+   ``poll_seconds``; if no dub finishes for about two days (at the default
+   ``poll_seconds``) it swaps the ready ones and logs the stuck ones, which
+   need ``--force``. A video whose
+   dub failed keeps the English video, or its previous dub if this was a
+   re-dub. Re-running dubbing on an undone run swaps it again. Pass
+   ``--no-swap`` (to ``dub_course_videos`` or ``translate_course --dub``) to
+   check the dubs first and swap later with ``swap_dubbed_videos``. It leaves
+   dubs that are already live alone (a re-dub would go live in every run
+   playing them). It doesn't cancel an auto-swap queued by an earlier run;
+   undo that with ``swap_dubbed_videos --undo`` once it has swapped.
+   ``swap_dubbed_videos`` (or its admin action) does the same swap by hand. It
+   saves each block's old settings so ``--undo`` restores them, and turns on
    HLS for the run when HLS is enabled site-wide; ``--undo`` leaves HLS on (the
-   English OVS videos have HLS too). Re-running ``translate_course`` re-imports the
-   English videos, so a run that is swapped has its swap redone automatically
-   after every import. A run never swapped, or whose swap was undone, is left
+   English OVS videos have HLS too). Re-running ``translate_course`` re-imports
+   the English videos, so a run that is swapped has its swap redone after the
+   import. The import leaves a run that was never swapped, or was undone,
    alone.
 
 One dub serves every run that uses the same source video. A dub made from an
@@ -392,12 +406,13 @@ publishes, if the transcript changed meanwhile.
 
 .. code-block:: bash
 
-    ./manage.py cms dub_course_videos course-v1:MITx+T1+2026_zh
+    ./manage.py cms dub_course_videos course-v1:MITx+T1+2026_zh  # swaps when done
     ./manage.py cms swap_dubbed_videos course-v1:MITx+T1+2026_zh --dry-run
     ./manage.py cms swap_dubbed_videos course-v1:MITx+T1+2026_zh
     ./manage.py cms swap_dubbed_videos course-v1:MITx+T1+2026_zh --undo
 
-``translate_course --dub`` queues dubbing right after a translation. The admin
+``translate_course --dub`` queues dubbing (and the swap) right after a
+translation, and checks the dubbing settings before translating. The admin
 pages for this plugin are only registered in Studio's admin.
 
 **Configuration**

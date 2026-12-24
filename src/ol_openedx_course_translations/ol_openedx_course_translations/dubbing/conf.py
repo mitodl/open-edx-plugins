@@ -31,6 +31,14 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+# COURSE_DUBBING keys a deployment must set; dubbing cannot run without them.
+REQUIRED_SETTINGS = (
+    "storage_bucket",
+    "mediaconvert_queue_arn",
+    "mediaconvert_role_arn",
+)
+
+
 # Keyed by language: a deployment adding a language keeps the built-in ones.
 PER_LANGUAGE = ("voices", "fallback_voices", "tts_provider_options")
 
@@ -47,3 +55,14 @@ def dubbing_settings() -> dict:
 def openrouter_api_key() -> str:
     """Return the OpenRouter API key used for TTS."""
     return getattr(settings, "COURSE_DUBBING_OPENROUTER_API_KEY", "")
+
+
+def config_error() -> str | None:
+    """Say which required dubbing settings are not set, or None if all are."""
+    conf = dubbing_settings()
+    missing = [f"COURSE_DUBBING.{name}" for name in REQUIRED_SETTINGS if not conf[name]]
+    if not openrouter_api_key():
+        missing.append("COURSE_DUBBING_OPENROUTER_API_KEY")
+    return (
+        f"Dubbing is not configured; missing {', '.join(missing)}" if missing else None
+    )

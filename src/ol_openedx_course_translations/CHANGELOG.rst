@@ -13,6 +13,21 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[0.15.0] - 2026-12-23
+~~~~~~~~~~~~~~~~~~~~~
+Added
+-----
+- Dubbing a run (``dub_course_videos``, the admin dub actions,
+  ``translate_course --dub``) also swaps the run's videos to their dubs once
+  none of its dubs is in progress. ``--no-swap`` (on ``dub_course_videos``
+  and ``translate_course --dub``) dubs without swapping, for checking first.
+
+Changed
+-------
+- Dubbing refuses to start when ``COURSE_DUBBING_OPENROUTER_API_KEY`` or a
+  required ``COURSE_DUBBING`` setting is missing; ``translate_course --dub``
+  checks before translating.
+
 [0.14.0] - 2026-12-16
 ~~~~~~~~~~~~~~~~~~~~~
 Added

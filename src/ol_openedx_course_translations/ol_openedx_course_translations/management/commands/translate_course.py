@@ -30,6 +30,8 @@ from xmodule.modulestore.xml_importer import (
 from ol_openedx_course_translations import tasks as translation_tasks
 from ol_openedx_course_translations.dubbing import timing
 from ol_openedx_course_translations.dubbing.api import (
+    DubbingError,
+    check_dubbable,
     course_source_video_ids,
     get_transcript,
     queue_course_dubs,
@@ -243,7 +245,16 @@ class Command(BaseCommand):
             action="store_true",
             help=(
                 "Queue AI dubs for the target run's videos afterwards (dubs made "
-                "from an older translation are re-dubbed, stuck ones resumed)."
+                "from an older translation are re-dubbed, stuck ones resumed), "
+                "and swap the videos to them once all are done."
+            ),
+        )
+        parser.add_argument(
+            "--no-swap",
+            action="store_true",
+            help=(
+                "With --dub: don't swap the videos when the dubs are done; "
+                "swap later with swap_dubbed_videos"
             ),
         )
         parser.add_argument(
@@ -307,6 +318,9 @@ class Command(BaseCommand):
             if not srt_provider_spec and only != ONLY_CONTENT:
                 msg = "--srt-translation-provider is required unless --only content"
                 raise CommandError(msg)  # noqa: TRY301
+            if options.get("no_swap") and not options.get("dub"):
+                msg = "--no-swap only applies with --dub"
+                raise CommandError(msg)  # noqa: TRY301
             if only == ONLY_SUBTITLES and not modulestore().has_course(
                 target_course_key
             ):
@@ -345,6 +359,13 @@ class Command(BaseCommand):
                 ) = parse_and_validate_provider_spec(
                     translation_validation_provider_spec
                 )
+            if options.get("dub"):
+                # Before the translation, not after it: a missing key would
+                # otherwise only show once the whole course is translated.
+                try:
+                    check_dubbable(target_course_key, target_language)
+                except DubbingError as error:
+                    raise CommandError(str(error)) from error
 
             # Log the resolved configuration
             self.stdout.write(f"Source course: {source_course_key}")
@@ -417,7 +438,11 @@ class Command(BaseCommand):
                 except DatabaseError:
                     logger.exception("Subtitles saved, but the log write failed")
                 if options.get("dub"):
-                    self._queue_dubs(target_course_key, target_language)
+                    self._queue_dubs(
+                        target_course_key,
+                        target_language,
+                        swap=not options.get("no_swap"),
+                    )
                 return
 
             # Export source course OLX directly into a temp directory.
@@ -496,7 +521,11 @@ class Command(BaseCommand):
             # been swapped to a dub, so swap again.
             self._reswap_dubs(target_course_key, target_language)
             if options.get("dub"):
-                self._queue_dubs(target_course_key, target_language)
+                self._queue_dubs(
+                    target_course_key,
+                    target_language,
+                    swap=not options.get("no_swap"),
+                )
 
             success_msg = (
                 f"Translation completed successfully. "
@@ -888,13 +917,18 @@ class Command(BaseCommand):
     def _reswap_dubs(self, course_key: CourseLocator, target_language: str) -> None:
         """Swap dubs back in after an import brought the source videos back."""
         try:
-            # Only runs that are swapped now: undo drops or deactivates a run's
-            # swap rows, and a run never swapped has none.
-            if not DubbedVideoSwap.objects.filter(
-                course_id=course_key, active=True
-            ).exists():
+            # Only the videos swapped now: undo drops or deactivates a run's
+            # swap rows, and dubs held back (e.g. with --no-swap) stay out.
+            source_ids = list(
+                DubbedVideoSwap.objects.filter(
+                    course_id=course_key, active=True
+                ).values_list("dubbed_video__source_edx_video_id", flat=True)
+            )
+            if not source_ids:
                 return
-            counts = swap_course(course_key, language=target_language)
+            counts = swap_course(
+                course_key, language=target_language, source_ids=source_ids
+            )
         except Exception:
             # The course itself is in place; a failed swap must not fail the run.
             logger.exception("Re-swapping dubs after import failed")
@@ -905,9 +939,13 @@ class Command(BaseCommand):
         if counts["swapped"]:
             self.stdout.write(f"Re-swapped dubs: {dict(counts)}")
 
-    def _queue_dubs(self, course_key: CourseLocator, target_language: str) -> None:
+    def _queue_dubs(
+        self, course_key: CourseLocator, target_language: str, *, swap: bool = True
+    ) -> None:
         try:
-            counts = queue_course_dubs(course_key, language=target_language, force=True)
+            counts = queue_course_dubs(
+                course_key, language=target_language, force=True, swap=swap
+            )
         except Exception as error:
             # Runs after the translation: a dubbing problem must not fail the run.
             logger.exception("Queueing dubs failed")

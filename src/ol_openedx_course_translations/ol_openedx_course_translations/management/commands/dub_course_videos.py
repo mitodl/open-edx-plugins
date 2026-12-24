@@ -14,7 +14,8 @@ class Command(BaseCommand):
         "Queue AI dubs for every video in a translated course run, using the "
         "run's language transcripts. Videos whose ready dub matches the current "
         "transcript are skipped; stale dubs are reported and re-dubbed with "
-        "--force."
+        "--force. Once the run's dubs are done, its videos are swapped to them "
+        "(unless --no-swap)."
     )
 
     def add_arguments(self, parser) -> None:
@@ -32,6 +33,16 @@ class Command(BaseCommand):
                 "polling for transcoding ones"
             ),
         )
+        parser.add_argument(
+            "--no-swap",
+            action="store_true",
+            help=(
+                "Don't swap the videos when the dubs are done, so they can be "
+                "checked first; dubs already live are not re-dubbed. Swap later "
+                "with swap_dubbed_videos. An auto-swap already waiting from an "
+                "earlier run still happens (undo it with swap_dubbed_videos --undo)"
+            ),
+        )
 
     def handle(self, *args, **options) -> None:  # noqa: ARG002
         """Queue the dubs and print counts by outcome."""
@@ -42,12 +53,22 @@ class Command(BaseCommand):
             raise CommandError(msg) from error
         try:
             counts = queue_course_dubs(
-                course_key, language=options["language"], force=options["force"]
+                course_key,
+                language=options["language"],
+                force=options["force"],
+                swap=not options["no_swap"],
             )
         except DubbingError as error:
             raise CommandError(str(error)) from error
         for outcome, count in sorted(counts.items()):
             self.stdout.write(f"{outcome}: {count}")
+        if counts["live_not_redubbed"]:
+            self.stdout.write(
+                self.style.WARNING(
+                    "Live dubs were not re-dubbed: a re-dub goes live in every run "
+                    "playing it, so --no-swap leaves them. Drop --no-swap to re-dub."
+                )
+            )
         if counts["stale"]:
             self.stdout.write(
                 self.style.WARNING("Stale dubs were not re-dubbed; use --force.")

@@ -14,7 +14,10 @@ from ol_openedx_course_translations.dubbing.api import (
     course_language,
     requeue_stuck_or_failed,
 )
-from ol_openedx_course_translations.dubbing.conf import dubbing_settings
+from ol_openedx_course_translations.dubbing.conf import (
+    config_error,
+    dubbing_settings,
+)
 from ol_openedx_course_translations.dubbing.tasks import (
     dub_course_videos_task,
     swap_dubbed_videos_task,
@@ -233,15 +236,17 @@ class CourseTranslationLogAdmin(admin.ModelAdmin):
     search_fields = ("source_course_id",)
     actions = ("dub_videos", "redub_stale_videos", "swap_in_dubs", "undo_dub_swap")
 
-    @admin.action(description="Dub the target run's videos", permissions=("change",))
+    @admin.action(
+        description="Dub and swap the target run's videos", permissions=("change",)
+    )
     def dub_videos(self, request, queryset):
-        """Queue dubs for videos with no dub or a failed one (stale ones need force)."""
+        """Queue dubs for videos with no dub or a failed one, then the swap."""
         _queue_for_target_runs(
             self, request, queryset, dub_course_videos_task, "dubbing", precheck=True
         )
 
     @admin.action(
-        description="Dub the target run's videos, re-dubbing stale ones",
+        description="Dub and swap the target run's videos, re-dubbing stale ones",
         permissions=("change",),
     )
     def redub_stale_videos(self, request, queryset):
@@ -457,6 +462,9 @@ class DubbedVideoAdmin(admin.ModelAdmin):
     )
     def redub(self, request, queryset):
         """Re-queue the selected dubs; transcoding ones get a fresh poll."""
+        if error := config_error():
+            self.message_user(request, error, messages.ERROR)
+            return
         outcomes = Counter(requeue_stuck_or_failed(dub) for dub in queryset)
         self.message_user(request, f"Re-dub: {dict(outcomes)}")
 
