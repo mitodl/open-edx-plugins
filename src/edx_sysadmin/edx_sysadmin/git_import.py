@@ -271,6 +271,7 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
         cmd = [
             "git",
             "clone",
+            "--",
             repo,
             rdir,
         ]

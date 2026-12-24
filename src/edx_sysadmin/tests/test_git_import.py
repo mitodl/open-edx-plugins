@@ -174,6 +174,14 @@ def test_add_repo_uses_given_directory(git_repo_dir, remote):
     assert CourseGitLog.objects.get().repo_dir == "other_name"
 
 
+def test_add_repo_location_is_not_a_git_option(git_repo_dir, make_repo):
+    """git would run the --upload-pack command"""
+    make_repo(git_repo_dir / "course.git")
+    with pytest.raises(git_import.GitImportCannotPullError):
+        git_import.add_repo("--upload-pack=touch${IFS}pwned&&/course.git")
+    assert not (git_repo_dir / "pwned").exists()
+
+
 @pytest.mark.usefixtures("import_command")
 def test_add_repo_name_containing_dot_git(git_repo_dir, tmp_path, make_repo):
     path = tmp_path / "remote" / "course.github.io"
