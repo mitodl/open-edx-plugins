@@ -26,11 +26,6 @@
 {% endblock headextra %}
 
 {% block panel %}
-    <form name="dashform" method="POST" action="${reverse('sysadmin')}">
-        <input type="hidden" name="csrfmiddlewaretoken" value="${ csrf_token }">
-        <input type="hidden" name="dash_mode" value="">
-    </form>
-
     {# Translators: refers to http://git-scm.com/docs/git-log #}
     <h3>{% trans "Git Logs" %}</h3>
 

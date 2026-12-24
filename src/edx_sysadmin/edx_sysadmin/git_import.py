@@ -16,7 +16,6 @@ from celery import shared_task
 from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
 from django.conf import settings
 from django.core import management
-from django.core.management.base import CommandError
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from opaque_keys.edx.locator import CourseLocator
@@ -207,11 +206,14 @@ def switch_branch(branch, rdir):
             branch,
             f"origin/{branch}",
         ]
-        try:
-            cmd_log(cmd, rdir)
-        except subprocess.CalledProcessError as ex:
-            log.exception("Unable to checkout remote branch: %r", ex.output)
-            raise GitImportCannotBranchError  # noqa: B904
+    else:
+        # Without this, the reset below would move whatever branch is checked out
+        cmd = ["git", "checkout", "--force", branch]
+    try:
+        cmd_log(cmd, rdir)
+    except subprocess.CalledProcessError as ex:
+        log.exception("Unable to checkout branch: %r", ex.output)
+        raise GitImportCannotBranchError  # noqa: B904
     # Go ahead and reset hard to the newest version of the branch now that we know
     # it is local.
     try:
@@ -255,22 +257,22 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
     if rdir_in:
         rdir = os.path.basename(rdir_in)  # noqa: PTH119
     else:
-        rdir = repo.rsplit("/", 1)[-1].rsplit(".git", 1)[0]
+        rdir = repo.rsplit("/", 1)[-1].removesuffix(".git")
     log.debug("rdir = %s", rdir)
 
     rdirp = f"{git_repo_dir}/{rdir}"
     if os.path.exists(rdirp):  # noqa: PTH110
-        log.info("directory already exists, doing a git pull instead of git clone")
-        cmd = [
-            "git",
-            "pull",
-        ]
+        log.info("directory already exists, updating it instead of git clone")
+        # A pull fails if the checked out branch was deleted or force-pushed.
+        # With a branch given, switch_branch resets to the remote instead.
+        cmd = ["git", "fetch" if branch else "pull"]
         cwd = rdirp
     else:
         cmd = [
             "git",
             "clone",
             repo,
+            rdir,
         ]
         cwd = git_repo_dir
 
@@ -347,74 +349,58 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
             nopythonlib=not git_import_python_lib,
             python_lib_filename=python_lib_filename,
         )
-    except CommandError:
-        raise GitImportXmlImportFailedError  # noqa: B904
     except NotImplementedError:
         raise GitImportUnsupportedStoreError  # noqa: B904
+    except Exception as ex:
+        # A repo without a valid course makes the platform raise all sorts of errors
+        log.exception("Import command failed")
+        raise GitImportXmlImportFailedError from ex
+    finally:
+        # Remove handler hijacks
+        for logger in loggers:
+            logger.setLevel(logging.NOTSET)
+            logger.removeHandler(import_log_handler)
 
     ret_import = output.getvalue()
-
-    # Remove handler hijacks
-    for logger in loggers:
-        logger.setLevel(logging.NOTSET)
-        logger.removeHandler(import_log_handler)
-
-    course_key = None
 
     # extract course ID from output of import-command-run and make symlink
     # this is needed in order for custom course scripts to work
     match = re.search(r"(?ms)===> IMPORTING courselike (\S+)", ret_import)
-    if match:
-        course_id = match.group(1).split("/")
-        # we need to transform course key extracted from logs into CourseLocator
-        # instance, because we are using split module store and course keys store
-        # as instance of CourseLocator.
-        # Please see common.lib.xmodule.xmodule.modulestore.split_mongo.split.SplitMongoModuleStore#make_course_key  # noqa: E501
-        # We want set course id in CourseGitLog as CourseLocator.
-        # So that in split module environment course id remain consistent as
-        # CourseLocator instance.
-        course_key = CourseLocator(*course_id)
-        update_outline_from_modulestore(course_key)
-        SignalHandler.course_published.send(
-            sender=course_key.course, course_key=course_key
-        )
-        cdir = f"{git_repo_dir}/{course_key.course}"
-        log.debug("Studio course dir = %s", cdir)
+    if not match:
+        raise GitImportXmlImportFailedError(_("No course was found in the repository."))
 
-        if os.path.exists(cdir) and not os.path.islink(cdir):  # noqa: PTH110, PTH114
-            log.debug("   -> exists, but is not symlink")
-            log.debug(
-                subprocess.check_output(
-                    [  # noqa: S607
-                        "ls",
-                        "-l",
-                    ],
-                    cwd=os.path.abspath(cdir),  # noqa: PTH100
-                )
-            )
-            try:
-                os.rmdir(os.path.abspath(cdir))  # noqa: PTH106, PTH100
-            except OSError:
-                log.exception("Failed to remove course directory")
+    course_id = match.group(1).split("/")
+    # we need to transform course key extracted from logs into CourseLocator
+    # instance, because we are using split module store and course keys store
+    # as instance of CourseLocator.
+    # Please see common.lib.xmodule.xmodule.modulestore.split_mongo.split.SplitMongoModuleStore#make_course_key  # noqa: E501
+    # We want set course id in CourseGitLog as CourseLocator.
+    # So that in split module environment course id remain consistent as
+    # CourseLocator instance.
+    course_key = CourseLocator(*course_id)
+    update_outline_from_modulestore(course_key)
+    SignalHandler.course_published.send(sender=course_key.course, course_key=course_key)
+    cdir = f"{git_repo_dir}/{course_key.course}"
+    log.debug("Studio course dir = %s", cdir)
 
-        if not os.path.exists(cdir):  # noqa: PTH110
-            log.debug("   -> creating symlink between %s and %s", rdirp, cdir)
-            try:
-                os.symlink(  # noqa: PTH211
-                    os.path.abspath(rdirp),  # noqa: PTH100
-                    os.path.abspath(cdir),  # noqa: PTH100
-                )
-            except OSError:
-                log.exception("Unable to create course symlink")
-            log.debug(
-                subprocess.check_output(
-                    [  # noqa: S607
-                        "ls",
-                        "-l",
-                    ],
-                    cwd=os.path.abspath(cdir),  # noqa: PTH100
-                )
+    if os.path.exists(cdir) and not os.path.islink(cdir):  # noqa: PTH110, PTH114
+        log.debug("   -> exists, but is not symlink")
+        try:
+            os.rmdir(os.path.abspath(cdir))  # noqa: PTH106, PTH100
+        except OSError:
+            log.exception("Failed to remove course directory")
+
+    if not os.path.exists(cdir):  # noqa: PTH110
+        log.debug("   -> creating symlink between %s and %s", rdirp, cdir)
+        try:
+            if os.path.islink(cdir):  # noqa: PTH114
+                os.unlink(cdir)  # noqa: PTH108
+            os.symlink(  # noqa: PTH211
+                os.path.abspath(rdirp),  # noqa: PTH100
+                os.path.abspath(cdir),  # noqa: PTH100
             )
+        except OSError:
+            log.exception("Unable to create course symlink")
 
     cgl = CourseGitLog.objects.create(
         course_id=course_key,

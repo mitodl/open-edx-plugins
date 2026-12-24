@@ -98,7 +98,9 @@ class GitReloadAPIView(APIView):
                             msg=msg, status_code=status.HTTP_200_OK
                         )
                     else:
-                        add_repo.delay(repo_ssh_url)
+                        add_repo.delay(
+                            repo=repo_ssh_url, branch=settings.SYSADMIN_DEFAULT_BRANCH
+                        )
                         msg = _("Triggered reloading branch: {} of repo: {}").format(
                             active_branch, repo_name
                         )
@@ -173,16 +175,12 @@ class GitCourseDetailsAPIView(APIView):
             "git",
             "log",
             "-1",
-            '--format=format:{ "commit": "%H", "author": "%an %ae", "date": "%ad"}',
+            "--format=format:%H%x00%an %ae%x00%ad",
         ]
         try:
-            output_json = json.loads(
-                subprocess.check_output(cmd, cwd=git_dir).decode("utf-8")  # noqa: S603
-            )
+            output = subprocess.check_output(cmd, cwd=git_dir).decode("utf-8")  # noqa: S603
         except OSError as error:
             logger.warning("Error fetching git data: %s - %s", course_dir, error)
             raise
-        except (ValueError, subprocess.CalledProcessError):
-            raise
 
-        return output_json
+        return dict(zip(("commit", "author", "date"), output.split("\0"), strict=True))
