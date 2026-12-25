@@ -1,9 +1,12 @@
 """Tests for the copy_video_thumbnails management command."""
 
-from io import StringIO
+from io import BytesIO, StringIO
 
+import boto3
 import pytest
 import responses
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.base import ContentFile
 from django.core.files.storage import InMemoryStorage
@@ -13,6 +16,7 @@ from edxval.models import CourseVideo, Video, VideoImage
 COMMAND = "copy_video_thumbnails"
 COURSE_ID = "course-v1:OL+T1+R1"
 BASE = "https://source-edxapp-storage.s3.amazonaws.com/media/"
+S3_SOURCE = "s3://source-edxapp-storage/media/"
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -35,7 +39,31 @@ def make_image(edx_video_id, name):
     VideoImage.create_or_update(course_video, file_name=name)
 
 
-def run_command(missing=0):
+@pytest.fixture
+def s3(mocker):
+    """Stub the S3 client, checking the parameters of every call."""
+    client = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",  # noqa: S106  # pragma: allowlist secret
+    )
+    mocker.patch.object(boto3, "client", return_value=client)
+    with Stubber(client) as stubber:
+        yield stubber
+        stubber.assert_no_pending_responses()
+
+
+def add_s3_object(s3, key, content_type="image/png"):
+    """Expect one read of ``key`` from the source bucket."""
+    s3.add_response(
+        "get_object",
+        {"Body": StreamingBody(BytesIO(PNG), len(PNG)), "ContentType": content_type},
+        {"Bucket": "source-edxapp-storage", "Key": key},
+    )
+
+
+def run_command(missing=0, source=BASE):
     """Run the command and return its stdout and stderr.
 
     With ``missing``, expect it to end in a CommandError naming that many keys.
@@ -43,9 +71,9 @@ def run_command(missing=0):
     out, err = StringIO(), StringIO()
     if missing:
         with pytest.raises(CommandError, match=rf"^{missing} of \d+ thumbnails"):
-            call_command(COMMAND, COURSE_ID, BASE, stdout=out, stderr=err)
+            call_command(COMMAND, COURSE_ID, source, stdout=out, stderr=err)
     else:
-        call_command(COMMAND, COURSE_ID, BASE, stdout=out, stderr=err)
+        call_command(COMMAND, COURSE_ID, source, stdout=out, stderr=err)
     return out.getvalue(), err.getvalue()
 
 
@@ -128,3 +156,43 @@ def test_error_on_one_key_does_not_stop_the_rest(storage, mocker):
     assert "missing video-images/../../x.png" in err
     assert "copied video-images/ok.png" in out
     assert storage.exists("video-images/ok.png")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("source", "source_key"),
+    [
+        (S3_SOURCE, "media/video-images/frame#1.png"),
+        ("s3://source-edxapp-storage/media", "media/video-images/frame#1.png"),
+        ("s3://source-edxapp-storage", "video-images/frame#1.png"),
+    ],
+)
+def test_copies_from_s3(storage, s3, source, source_key):
+    """An s3:// source is read by object key, which is not URL-encoded."""
+    make_image("vid-1", "video-images/frame#1.png")
+    add_s3_object(s3, source_key)
+
+    out, _ = run_command(source=source)
+
+    assert storage.open("video-images/frame#1.png").read() == PNG
+    assert "copied video-images/frame#1.png" in out
+
+
+@pytest.mark.django_db
+def test_s3_failures_are_reported_and_do_not_stop_the_rest(storage, s3):
+    """Unreadable and non-image objects aren't saved; later keys still copy."""
+    make_image("vid-1", "video-images/a-denied.png")
+    make_image("vid-2", "video-images/b-html.png")
+    make_image("vid-3", "video-images/c-ok.png")
+    s3.add_client_error("get_object", "AccessDenied", http_status_code=403)
+    add_s3_object(s3, "media/video-images/b-html.png", content_type="text/html")
+    add_s3_object(s3, "media/video-images/c-ok.png")
+
+    out, err = run_command(missing=2, source=S3_SOURCE)
+
+    assert "missing video-images/a-denied.png" in err
+    assert "AccessDenied" in err
+    assert "missing video-images/b-html.png: text/html" in err
+    assert "copied video-images/c-ok.png" in out
+    assert not storage.exists("video-images/a-denied.png")
+    assert not storage.exists("video-images/b-html.png")
