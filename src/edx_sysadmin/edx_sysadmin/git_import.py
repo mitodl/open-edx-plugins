@@ -171,7 +171,7 @@ def point_origin_to(repo, rdir, branch):
     same name. Returns the branch to import, which is the default branch of `repo` if
     the origin changed and no branch was given.
     """
-    origin = cmd_log(["git", "remote", "get-url", "origin"], rdir).strip()
+    origin = cmd_log(["git", "config", "--get", "remote.origin.url"], rdir).strip()
     # Keep a working origin: webhooks send the SSH URL even if only HTTPS or an SSH
     # host alias works
     if repo_path(origin) == repo_path(repo):
@@ -184,7 +184,7 @@ def point_origin_to(repo, rdir, branch):
             rf"^ref: {DEFAULT_GIT_REPO_PREFIX}(\S+)\s", output, re.MULTILINE
         )
         branch = match and match.group(1)
-    if not (output and branch):
+    if not branch or f"\t{ref}\n" not in output:
         raise GitImportRemoteBranchMissingError
     cmd_log(["git", "remote", "set-url", "origin", repo], rdir)
     return branch

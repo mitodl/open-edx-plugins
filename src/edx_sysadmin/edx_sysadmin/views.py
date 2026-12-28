@@ -319,7 +319,9 @@ class GitImport(SysadminDashboardBaseView):
 
         message = ""
 
-        log.debug("Adding course using git repo %s", gitloc)
+        log.debug(
+            "Adding course using git repo %s", git_import.hide_credentials(gitloc)
+        )
 
         # Grab logging output for debugging imports
         output = StringIO()

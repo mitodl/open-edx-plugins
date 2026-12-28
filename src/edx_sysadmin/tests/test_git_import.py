@@ -248,6 +248,7 @@ def test_add_repo_keeps_origin_for_another_url_of_the_same_repo(git_repo_dir, re
         ("missing", "main", git_import.GitImportCannotPullError),
         ("missing", None, git_import.GitImportCannotPullError),
         ("other_org", "typo", git_import.GitImportRemoteBranchMissingError),
+        ("other_org", "mai*", git_import.GitImportRemoteBranchMissingError),
         ("detached", None, git_import.GitImportRemoteBranchMissingError),
     ],
 )
@@ -260,7 +261,8 @@ def test_add_repo_mistyped_input_keeps_origin(
     source.clone(root / "other_org" / "course_repo.git")
     source.clone(root / "detached" / "course_repo.git").git.checkout("--detach")
     git_import.add_repo(remote)
-    with pytest.raises(error):
+    # Git can print warnings, such as for a new SSH host, even if nothing matches
+    with patch.dict("os.environ", GIT_TRACE="1"), pytest.raises(error):
         git_import.add_repo(f"file://{root}/{other}/course_repo.git", None, branch)
     assert Repo(git_repo_dir / "course_repo").remotes.origin.url == remote
 
