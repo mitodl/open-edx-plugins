@@ -146,6 +146,7 @@ def test_add_repo_git_command_fails(
     ("location", "branch", "expected"),
     [
         ("https://example.com/a.git", "", ("https://example.com/a.git", None, "")),
+        ("git@example.com:o/a.git/", "", ("git@example.com:o/a.git", None, "")),
         (
             " git@example.com:org/a b;.git ",
             " li;ve ",
@@ -212,14 +213,68 @@ def test_add_repo_location_with_trailing_slash(git_repo_dir, remote):
 
 
 @pytest.mark.usefixtures("import_command")
-def test_add_repo_same_name_from_another_place(
-    git_repo_dir, remote, tmp_path, make_repo
-):
+@pytest.mark.parametrize("branch", ["main", None])
+def test_add_repo_same_name_from_another_place(git_repo_dir, remote, tmp_path, branch):
+    source = Repo(remote.removeprefix("file://"))
+    path = tmp_path / "other_org" / "course_repo.git"
+    fork = source.clone(path)
+    source.index.commit("Newer than the fork")
+    git_import.add_repo(remote, None, "live")
     git_import.add_repo(remote, None, "main")
-    other = make_repo(tmp_path / "other_org" / "course_repo.git")
-    commit = other.index.commit("Another course")
-    git_import.add_repo(f"file://{other.working_dir}", None, "main")
-    assert Repo(git_repo_dir / "course_repo").head.commit == commit
+
+    git_import.add_repo(f"file://{path}", None, branch)
+    clone = Repo(git_repo_dir / "course_repo")
+    assert clone.head.commit == fork.head.commit
+    assert clone.active_branch.name == "main"
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_keeps_origin_for_another_url_of_the_same_repo(git_repo_dir, remote):
+    """GitHub webhooks send the SSH URL, which may not work for an HTTPS clone"""
+    git_import.add_repo(remote)
+    commit = Repo(remote.removeprefix("file://")).index.commit("New")
+    with patch.object(git_import, "repo_identity", return_value="same"):
+        git_import.add_repo("git@localhost:org/course_repo.git", None, "main")
+    clone = Repo(git_repo_dir / "course_repo")
+    assert clone.head.commit == commit
+    assert clone.remotes.origin.url == remote
+
+
+@pytest.mark.parametrize(
+    ("location", "same"),
+    [
+        ("git@github.com:org/course.git", True),
+        ("ssh://git@github.com:22/Org/course.git", True),
+        ("https://token@github.com/org/course/", True),
+        ("https://github.com/fork/course.git", False),
+        ("https://gitlab.com/org/course.git", False),
+        ("/org/course.git", False),
+    ],
+)
+def test_repo_identity(location, same):
+    expected = git_import.repo_identity("https://github.com/org/course.git")
+    assert (git_import.repo_identity(location) == expected) is same
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_leaves_enclosing_repo_alone(git_repo_dir, remote):
+    """Git would use the repo around a directory that isn't a clone itself"""
+    outer = Repo.init(git_repo_dir)
+    outer.create_remote("origin", "file:///outer.git")
+    (git_repo_dir / "course_repo").mkdir()
+    with pytest.raises(git_import.GitImportCannotPullError):
+        git_import.add_repo(remote, None, "main")
+    assert outer.remotes.origin.url == "file:///outer.git"
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_after_branch_became_a_folder(git_repo_dir, remote):
+    git_import.add_repo(remote, None, "main")
+    source = Repo(remote.removeprefix("file://"))
+    source.delete_head("live")
+    source.create_head("live/x")
+    git_import.add_repo(remote, None, "live/x")
+    assert Repo(git_repo_dir / "course_repo").active_branch.name == "live/x"
 
 
 @pytest.mark.usefixtures("git_repo_dir", "import_command")

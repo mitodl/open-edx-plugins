@@ -301,6 +301,7 @@ class GitImport(SysadminDashboardBaseView):
     def get_course_from_git(self, gitloc, branch):
         """Download and run the checks for importing a course in git"""
 
+        gitloc = gitloc.rstrip("/")
         if not (
             gitloc.endswith(".git") or gitloc.startswith(("http:", "https:", "git:"))
         ):

@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 from io import StringIO
+from urllib.parse import urlsplit
 
 from celery import shared_task
 from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
@@ -144,6 +145,27 @@ def cmd_log(cmd, cwd):
     return output
 
 
+def repo_identity(repo):
+    """Return the host and path of a repo, which its HTTPS and SSH URLs share"""
+    url = urlsplit(repo if "://" in repo else f"ssh://{repo.replace(':', '/', 1)}")
+    return url.hostname, url.path.rstrip("/").removesuffix(".git").lower()
+
+
+def point_origin_to(repo, rdir):
+    """
+    Point the clone in `rdir` to `repo` if it was cloned from another repo with the
+    same name, and return the default branch of `repo` in that case.
+    """
+    origin = cmd_log(["git", "remote", "get-url", "origin"], rdir).strip()
+    # Keep a working origin: webhooks send the SSH URL even if only HTTPS works
+    if repo_identity(origin) == repo_identity(repo):
+        return None
+    cmd_log(["git", "remote", "set-url", "origin", repo], rdir)
+    output = cmd_log(["git", "ls-remote", "--symref", "origin", "HEAD"], rdir)
+    match = re.search(rf"^ref: {DEFAULT_GIT_REPO_PREFIX}(\S+)\s", output, re.MULTILINE)
+    return match and match.group(1)
+
+
 def switch_branch(branch, rdir):
     """
     Determine how to change the branch of the repo, and then
@@ -158,6 +180,7 @@ def switch_branch(branch, rdir):
             [
                 "git",
                 "fetch",
+                "--prune",
             ],
             rdir,
         )
@@ -266,9 +289,19 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
     rdirp = f"{git_repo_dir}/{rdir}"
     if os.path.exists(rdirp):  # noqa: PTH110
         log.info("directory already exists, updating it instead of git clone")
+        if not os.path.exists(f"{rdirp}/.git"):  # noqa: PTH110
+            # Git would change a repo around this directory instead
+            log.error("%s is not a git clone", rdirp)
+            raise GitImportCannotPullError
+        try:
+            default_branch = point_origin_to(repo, rdirp)
+            branch = branch or default_branch
+        except (subprocess.CalledProcessError, ValueError) as ex:
+            log.exception("Unable to check the origin of %s", rdirp)
+            raise GitImportCannotPullError from ex
         # A pull fails if the checked out branch was deleted or force-pushed.
         # With a branch given, switch_branch resets to the remote instead.
-        cmd = ["git", "fetch" if branch else "pull"]
+        cmd = ["git", "fetch", "--prune"] if branch else ["git", "pull"]
         cwd = rdirp
     else:
         cmd = [
@@ -282,9 +315,6 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
 
     cwd = os.path.abspath(cwd)  # noqa: PTH100
     try:
-        if cwd != os.path.abspath(git_repo_dir):  # noqa: PTH100
-            # The directory may be a clone of another repo with the same name
-            cmd_log(["git", "remote", "set-url", "--", "origin", repo], cwd=cwd)
         ret_git = cmd_log(cmd, cwd=cwd)
     except subprocess.CalledProcessError as ex:
         log.exception("Error running git pull: %r", ex.output)
