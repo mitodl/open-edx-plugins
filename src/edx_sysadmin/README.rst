@@ -67,6 +67,7 @@ edx-sysadmin provides different features such as:
     * You can ``delete any course by using a course ID`` via ``Courses`` tab.
 * Git Import:
     * You can ``import any course maintained through a git repository`` via ``Git Import`` tab.
+    * Repositories with the same name need different directories, see ``git_add_course --directory_path``. Webhooks only reload a course whose directory has the repository's name.
 * Git Logs
     * You can ``check the logs for all imported courses`` through git via ``Git Logs`` tab.
 * Git Reload (Not directly visible)
