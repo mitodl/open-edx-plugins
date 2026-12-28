@@ -32,7 +32,14 @@ from edx_sysadmin.utils.utils import (
 log = logging.getLogger(__name__)
 
 DEFAULT_GIT_REPO_DIR = "/openedx/course_repos"
-DEFAULT_PORTS = {"git": 9418, "http": 80, "https": 443, "ssh": 22}
+DEFAULT_PORTS = {
+    "git": 9418,
+    "git+ssh": 22,
+    "http": 80,
+    "https": 443,
+    "ssh": 22,
+    "ssh+git": 22,
+}
 
 
 # pylint: disable=raise-missing-from

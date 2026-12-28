@@ -259,6 +259,8 @@ def test_webhook_reload_keeps_origin(git_repo_dir, remote):
         ("git@github.com:org/course.git", True),
         ("git@github.com:/org/course.git", True),
         ("ssh://git@GitHub.com:22/org/course.git", True),
+        ("git+ssh://git@github.com:22/org/course.git", True),
+        ("ssh+git://git@github.com:22/org/course.git", True),
         ("https://github.com:443/org/course.git", True),
         ("https://github.com:8443/org/course.git", False),
         ("https://github.com/Org/course.git", False),
