@@ -257,6 +257,38 @@ def test_repo_identity(location, same):
 
 
 @pytest.mark.usefixtures("import_command")
+def test_panel_hides_credentials_of_the_saved_origin(
+    git_repo_dir, remote, staff_client
+):
+    """Another admin may have imported the repo with a token in its URL"""
+    git_import.add_repo(remote, None, "main")
+    origin = Repo(git_repo_dir / "course_repo").remotes.origin
+    origin.set_url("https://s3cret@example.com/org/course_repo.git")
+    response = staff_client.post(
+        reverse("sysadmin:gitimport"),
+        {"action": "add_course", "repo_location": remote, "repo_branch": "main"},
+    )
+    assert "https://***@example.com/org" in response.content.decode()
+    assert "s3cret" not in response.content.decode()
+
+
+@pytest.mark.usefixtures("git_repo_dir")
+def test_failed_clone_hides_credentials(staff_client, caplog):
+    response = staff_client.post(
+        reverse("sysadmin:gitimport"),
+        {
+            "action": "add_course",
+            "repo_location": "http://s3cret@127.0.0.1:1/org/course_repo.git",
+        },
+    )
+    assert "clone or pull failed" in response.content.decode()
+    assert "s3cret" not in response.content.decode()
+    git_logs = [r for r in caplog.records if r.name == "edx_sysadmin.git_import"]
+    assert git_logs
+    assert not any("s3cret" in caplog.handler.format(record) for record in git_logs)
+
+
+@pytest.mark.usefixtures("import_command")
 def test_add_repo_leaves_enclosing_repo_alone(git_repo_dir, remote):
     """Git would use the repo around a directory that isn't a clone itself"""
     outer = Repo.init(git_repo_dir)

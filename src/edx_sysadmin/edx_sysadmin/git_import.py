@@ -128,20 +128,34 @@ class GitImportCannotBranchError(GitImportError):
     MESSAGE = _("Unable to switch to specified branch. Please check your branch name.")
 
 
+def hide_credentials(text):
+    """Mask the user and password of the URLs in `text`"""
+    return re.sub(r"://[^/@\s]+@", "://***@", text)
+
+
 def cmd_log(cmd, cwd):
     """
     Helper function to redirect stderr to stdout and log the command
     used along with the output. Will raise subprocess.CalledProcessError if
     command doesn't return 0, and returns the command's output.
     """  # noqa: D401
-    output = subprocess.check_output(  # noqa: S603
-        cmd,
-        cwd=cwd,
-        stderr=subprocess.STDOUT,
-    ).decode("utf-8")
+    # The import panel shows these logs, and repo URLs can contain credentials
+    command = hide_credentials(" ".join(cmd))
+    try:
+        output = subprocess.check_output(  # noqa: S603
+            cmd,
+            cwd=cwd,
+            stderr=subprocess.STDOUT,
+        ).decode("utf-8")
+    except subprocess.CalledProcessError as ex:
+        raise subprocess.CalledProcessError(
+            ex.returncode,
+            command,
+            hide_credentials(ex.output.decode("utf-8", "replace")),
+        ) from None
 
-    log.debug("Command was: %s. Working directory was: %s", " ".join(cmd), cwd)
-    log.debug("Command output was: %r", output)
+    log.debug("Command was: %s. Working directory was: %s", command, cwd)
+    log.debug("Command output was: %r", hide_credentials(output))
     return output
 
 
