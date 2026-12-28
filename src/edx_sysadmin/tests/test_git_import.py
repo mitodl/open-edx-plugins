@@ -2,6 +2,7 @@
 
 import logging
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -233,27 +234,58 @@ def test_add_repo_keeps_origin_for_another_url_of_the_same_repo(git_repo_dir, re
     """GitHub webhooks send the SSH URL, which may not work for an HTTPS clone"""
     git_import.add_repo(remote)
     commit = Repo(remote.removeprefix("file://")).index.commit("New")
-    with patch.object(git_import, "repo_identity", return_value="same"):
-        git_import.add_repo("git@localhost:org/course_repo.git", None, "main")
+    path = remote.removeprefix("file:///")
+    git_import.add_repo(f"git@localhost:{path}", None, "main")
     clone = Repo(git_repo_dir / "course_repo")
     assert clone.head.commit == commit
     assert clone.remotes.origin.url == remote
+
+
+@pytest.mark.usefixtures("import_command")
+@pytest.mark.parametrize(
+    ("other", "branch", "error"),
+    [
+        ("missing", "main", git_import.GitImportCannotPullError),
+        ("missing", None, git_import.GitImportCannotPullError),
+        ("other_org", "typo", git_import.GitImportRemoteBranchMissingError),
+        ("detached", None, git_import.GitImportRemoteBranchMissingError),
+    ],
+)
+def test_add_repo_mistyped_input_keeps_origin(
+    git_repo_dir, remote, other, branch, error
+):
+    """Later webhooks and imports would use the wrong repo otherwise"""
+    source = Repo(remote.removeprefix("file://"))
+    root = Path(source.working_dir).parents[1]
+    source.clone(root / "other_org" / "course_repo.git")
+    source.clone(root / "detached" / "course_repo.git").git.checkout("--detach")
+    git_import.add_repo(remote)
+    with pytest.raises(error):
+        git_import.add_repo(f"file://{root}/{other}/course_repo.git", None, branch)
+    assert Repo(git_repo_dir / "course_repo").remotes.origin.url == remote
 
 
 @pytest.mark.parametrize(
     ("location", "same"),
     [
         ("git@github.com:org/course.git", True),
-        ("ssh://git@github.com:22/Org/course.git", True),
+        ("git@github.com:/org/course.git", True),
+        ("git@ssh-config-alias:org/course.git", True),
+        ("ssh://git@ssh.github.com:443/Org/course.git", True),
         ("https://token@github.com/org/course/", True),
         ("https://github.com/fork/course.git", False),
-        ("https://gitlab.com/org/course.git", False),
-        ("/org/course.git", False),
     ],
 )
-def test_repo_identity(location, same):
-    expected = git_import.repo_identity("https://github.com/org/course.git")
-    assert (git_import.repo_identity(location) == expected) is same
+def test_repo_path(location, same):
+    expected = git_import.repo_path("https://github.com/org/course.git")
+    assert (git_import.repo_path(location) == expected) is same
+
+
+@pytest.mark.parametrize("password", ["s3cret", "p@s3cret", "p/s3cret@"])
+def test_hide_credentials(password):
+    text = f"git clone -- https://user:{password}@example.com/org/course.git course"
+    expected = "git clone -- https://***@example.com/org/course.git course"
+    assert git_import.hide_credentials(text) == expected
 
 
 @pytest.mark.usefixtures("import_command")

@@ -130,7 +130,7 @@ class GitImportCannotBranchError(GitImportError):
 
 def hide_credentials(text):
     """Mask the user and password of the URLs in `text`"""
-    return re.sub(r"://[^/@\s]+@", "://***@", text)
+    return re.sub(r"://\S+@", "://***@", text)
 
 
 def cmd_log(cmd, cwd):
@@ -159,25 +159,35 @@ def cmd_log(cmd, cwd):
     return output
 
 
-def repo_identity(repo):
-    """Return the host and path of a repo, which its HTTPS and SSH URLs share"""
+def repo_path(repo):
+    """Return the path of a repo on its host, such as org/course"""
     url = urlsplit(repo if "://" in repo else f"ssh://{repo.replace(':', '/', 1)}")
-    return url.hostname, url.path.rstrip("/").removesuffix(".git").lower()
+    return url.path.strip("/").removesuffix(".git").lower()
 
 
-def point_origin_to(repo, rdir):
+def point_origin_to(repo, rdir, branch):
     """
     Point the clone in `rdir` to `repo` if it was cloned from another repo with the
-    same name, and return the default branch of `repo` in that case.
+    same name. Returns the branch to import, which is the default branch of `repo` if
+    the origin changed and no branch was given.
     """
     origin = cmd_log(["git", "remote", "get-url", "origin"], rdir).strip()
-    # Keep a working origin: webhooks send the SSH URL even if only HTTPS works
-    if repo_identity(origin) == repo_identity(repo):
-        return None
+    # Keep a working origin: webhooks send the SSH URL even if only HTTPS or an SSH
+    # host alias works
+    if repo_path(origin) == repo_path(repo):
+        return branch
+    # Check the input first, a wrong origin would break later webhooks and imports
+    ref = f"{DEFAULT_GIT_REPO_PREFIX}{branch}" if branch else "HEAD"
+    output = cmd_log(["git", "ls-remote", "--symref", repo, ref], rdir)
+    if not branch:
+        match = re.search(
+            rf"^ref: {DEFAULT_GIT_REPO_PREFIX}(\S+)\s", output, re.MULTILINE
+        )
+        branch = match and match.group(1)
+    if not (output and branch):
+        raise GitImportRemoteBranchMissingError
     cmd_log(["git", "remote", "set-url", "origin", repo], rdir)
-    output = cmd_log(["git", "ls-remote", "--symref", "origin", "HEAD"], rdir)
-    match = re.search(rf"^ref: {DEFAULT_GIT_REPO_PREFIX}(\S+)\s", output, re.MULTILINE)
-    return match and match.group(1)
+    return branch
 
 
 def switch_branch(branch, rdir):
@@ -194,7 +204,6 @@ def switch_branch(branch, rdir):
             [
                 "git",
                 "fetch",
-                "--prune",
             ],
             rdir,
         )
@@ -308,8 +317,7 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
             log.error("%s is not a git clone", rdirp)
             raise GitImportCannotPullError
         try:
-            default_branch = point_origin_to(repo, rdirp)
-            branch = branch or default_branch
+            branch = point_origin_to(repo, rdirp, branch)
         except (subprocess.CalledProcessError, ValueError) as ex:
             log.exception("Unable to check the origin of %s", rdirp)
             raise GitImportCannotPullError from ex
