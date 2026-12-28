@@ -90,6 +90,20 @@ class GitImportCannotPullError(GitImportError):
     MESSAGE = _("git clone or pull failed!")
 
 
+class GitImportOtherRepoError(GitImportError):
+    """
+    GitImportError when the directory is a clone of another repository.
+    """
+
+    def __init__(self, rdir, origin):
+        super().__init__(
+            _(
+                "The directory {0} already has a clone of {1}. Use that location, or "
+                "import into another directory with git_add_course --directory_path."
+            ).format(rdir, hide_credentials(origin))
+        )
+
+
 class GitImportXmlImportFailedError(GitImportError):
     """
     GitImportError when the course import command failed.
@@ -130,7 +144,14 @@ class GitImportCannotBranchError(GitImportError):
 
 def hide_credentials(text):
     """Mask the user and password of the URLs in `text`"""
-    return re.sub(r"://\S+@", "://***@", text)
+
+    def mask(match):
+        scheme, _separator, rest = match.group().partition("://")
+        if "@" not in rest:
+            return match.group()
+        return f"{scheme}://***@{rest.rpartition('@')[2]}"
+
+    return re.sub(r"\S+", mask, text)
 
 
 def cmd_log(cmd, cwd):
@@ -159,35 +180,10 @@ def cmd_log(cmd, cwd):
     return output
 
 
-def repo_path(repo):
-    """Return the path of a repo on its host, such as org/course"""
+def repo_identity(repo):
+    """Return the host and path of a repo, which its HTTPS and SSH URLs share"""
     url = urlsplit(repo if "://" in repo else f"ssh://{repo.replace(':', '/', 1)}")
-    return url.path.strip("/").removesuffix(".git").lower()
-
-
-def point_origin_to(repo, rdir, branch):
-    """
-    Point the clone in `rdir` to `repo` if it was cloned from another repo with the
-    same name. Returns the branch to import, which is the default branch of `repo` if
-    the origin changed and no branch was given.
-    """
-    origin = cmd_log(["git", "config", "--get", "remote.origin.url"], rdir).strip()
-    # Keep a working origin: webhooks send the SSH URL even if only HTTPS or an SSH
-    # host alias works
-    if repo_path(origin) == repo_path(repo):
-        return branch
-    # Check the input first, a wrong origin would break later webhooks and imports
-    ref = f"{DEFAULT_GIT_REPO_PREFIX}{branch}" if branch else "HEAD"
-    output = cmd_log(["git", "ls-remote", "--symref", repo, ref], rdir)
-    if not branch:
-        match = re.search(
-            rf"^ref: {DEFAULT_GIT_REPO_PREFIX}(\S+)\s", output, re.MULTILINE
-        )
-        branch = match and match.group(1)
-    if not branch or f"\t{ref}\n" not in output:
-        raise GitImportRemoteBranchMissingError
-    cmd_log(["git", "remote", "set-url", "origin", repo], rdir)
-    return branch
+    return url.hostname, url.path.strip("/").removesuffix(".git").lower()
 
 
 def switch_branch(branch, rdir):
@@ -278,11 +274,18 @@ def switch_branch(branch, rdir):
 
 
 @shared_task()
-def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
+def add_repo(  # noqa: PLR0912, PLR0915, C901
+    repo,
+    rdir_in=None,
+    branch=None,
+    any_origin=False,  # noqa: FBT002
+):
     """
     Add a git repo into the mongo modulestore.
     If branch is left as None, it will fetch the most recent
     version of the current branch.
+    With any_origin, an existing clone is updated from where it was cloned even if that
+    isn't `repo`.
     """
     # pylint: disable=too-many-statements
 
@@ -317,10 +320,13 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
             log.error("%s is not a git clone", rdirp)
             raise GitImportCannotPullError
         try:
-            branch = point_origin_to(repo, rdirp, branch)
+            origin = cmd_log(["git", "config", "--get", "remote.origin.url"], rdirp)
+            same_repo = repo_identity(origin.strip()) == repo_identity(repo)
         except (subprocess.CalledProcessError, ValueError) as ex:
             log.exception("Unable to check the origin of %s", rdirp)
             raise GitImportCannotPullError from ex
+        if not (same_repo or any_origin):
+            raise GitImportOtherRepoError(rdir, origin.strip())
         # A pull fails if the checked out branch was deleted or force-pushed.
         # With a branch given, switch_branch resets to the remote instead.
         cmd = ["git", "fetch", "--prune"] if branch else ["git", "pull"]

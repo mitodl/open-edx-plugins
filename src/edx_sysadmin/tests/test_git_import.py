@@ -2,7 +2,6 @@
 
 import logging
 import subprocess
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -215,56 +214,42 @@ def test_add_repo_location_with_trailing_slash(git_repo_dir, remote):
 
 @pytest.mark.usefixtures("import_command")
 @pytest.mark.parametrize("branch", ["main", None])
-def test_add_repo_same_name_from_another_place(git_repo_dir, remote, tmp_path, branch):
-    source = Repo(remote.removeprefix("file://"))
-    path = tmp_path / "other_org" / "course_repo.git"
-    fork = source.clone(path)
-    source.index.commit("Newer than the fork")
-    git_import.add_repo(remote, None, "live")
-    git_import.add_repo(remote, None, "main")
-
-    git_import.add_repo(f"file://{path}", None, branch)
+def test_panel_refuses_other_repo_with_the_same_name(
+    git_repo_dir, remote, staff_client, branch
+):
+    git_import.add_repo(remote)
     clone = Repo(git_repo_dir / "course_repo")
-    assert clone.head.commit == fork.head.commit
-    assert clone.active_branch.name == "main"
+    clone.remotes.origin.set_url("https://s3cret@example.com/org/course_repo.git")
+    commit = clone.head.commit
+
+    response = staff_client.post(
+        reverse("sysadmin:gitimport"),
+        {
+            "action": "add_course",
+            "repo_location": "https://example.com/other/course_repo.git",
+            "repo_branch": branch or "",
+        },
+    )
+    content = response.content.decode()
+    assert (
+        "already has a clone of https://***@example.com/org/course_repo.git" in content
+    )
+    assert "s3cret" not in content
+    assert clone.head.commit == commit
+    assert CourseGitLog.objects.count() == 1
 
 
 @pytest.mark.usefixtures("import_command")
-def test_add_repo_keeps_origin_for_another_url_of_the_same_repo(git_repo_dir, remote):
-    """GitHub webhooks send the SSH URL, which may not work for an HTTPS clone"""
+def test_webhook_reload_keeps_origin(git_repo_dir, remote):
+    """The SSH URL may not work here, or belong to another repo with the same name"""
     git_import.add_repo(remote)
     commit = Repo(remote.removeprefix("file://")).index.commit("New")
-    path = remote.removeprefix("file:///")
-    git_import.add_repo(f"git@localhost:{path}", None, "main")
+    git_import.add_repo(
+        "git@localhost:other/course_repo.git", None, "main", any_origin=True
+    )
     clone = Repo(git_repo_dir / "course_repo")
     assert clone.head.commit == commit
     assert clone.remotes.origin.url == remote
-
-
-@pytest.mark.usefixtures("import_command")
-@pytest.mark.parametrize(
-    ("other", "branch", "error"),
-    [
-        ("missing", "main", git_import.GitImportCannotPullError),
-        ("missing", None, git_import.GitImportCannotPullError),
-        ("other_org", "typo", git_import.GitImportRemoteBranchMissingError),
-        ("other_org", "mai*", git_import.GitImportRemoteBranchMissingError),
-        ("detached", None, git_import.GitImportRemoteBranchMissingError),
-    ],
-)
-def test_add_repo_mistyped_input_keeps_origin(
-    git_repo_dir, remote, other, branch, error
-):
-    """Later webhooks and imports would use the wrong repo otherwise"""
-    source = Repo(remote.removeprefix("file://"))
-    root = Path(source.working_dir).parents[1]
-    source.clone(root / "other_org" / "course_repo.git")
-    source.clone(root / "detached" / "course_repo.git").git.checkout("--detach")
-    git_import.add_repo(remote)
-    # Git can print warnings, such as for a new SSH host, even if nothing matches
-    with patch.dict("os.environ", GIT_TRACE="1"), pytest.raises(error):
-        git_import.add_repo(f"file://{root}/{other}/course_repo.git", None, branch)
-    assert Repo(git_repo_dir / "course_repo").remotes.origin.url == remote
 
 
 @pytest.mark.parametrize(
@@ -272,15 +257,15 @@ def test_add_repo_mistyped_input_keeps_origin(
     [
         ("git@github.com:org/course.git", True),
         ("git@github.com:/org/course.git", True),
-        ("git@ssh-config-alias:org/course.git", True),
-        ("ssh://git@ssh.github.com:443/Org/course.git", True),
+        ("ssh://git@github.com:22/Org/course.git", True),
         ("https://token@github.com/org/course/", True),
         ("https://github.com/fork/course.git", False),
+        ("https://gitlab.com/org/course.git", False),
     ],
 )
-def test_repo_path(location, same):
-    expected = git_import.repo_path("https://github.com/org/course.git")
-    assert (git_import.repo_path(location) == expected) is same
+def test_repo_identity(location, same):
+    expected = git_import.repo_identity("https://github.com/org/course.git")
+    assert (git_import.repo_identity(location) == expected) is same
 
 
 @pytest.mark.parametrize("password", ["s3cret", "p@s3cret", "p/s3cret@"])
@@ -288,22 +273,6 @@ def test_hide_credentials(password):
     text = f"git clone -- https://user:{password}@example.com/org/course.git course"
     expected = "git clone -- https://***@example.com/org/course.git course"
     assert git_import.hide_credentials(text) == expected
-
-
-@pytest.mark.usefixtures("import_command")
-def test_panel_hides_credentials_of_the_saved_origin(
-    git_repo_dir, remote, staff_client
-):
-    """Another admin may have imported the repo with a token in its URL"""
-    git_import.add_repo(remote, None, "main")
-    origin = Repo(git_repo_dir / "course_repo").remotes.origin
-    origin.set_url("https://s3cret@example.com/org/course_repo.git")
-    response = staff_client.post(
-        reverse("sysadmin:gitimport"),
-        {"action": "add_course", "repo_location": remote, "repo_branch": "main"},
-    )
-    assert "https://***@example.com/org" in response.content.decode()
-    assert "s3cret" not in response.content.decode()
 
 
 @pytest.mark.usefixtures("git_repo_dir")

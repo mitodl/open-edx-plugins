@@ -179,7 +179,7 @@ class GitReloadAPIViewTestCase(TestCase):
 
             if response.status_code == _status.HTTP_200_OK:
                 mocked_add_repo.delay.assert_called_once_with(
-                    repo=ssh_url, branch="master"
+                    repo=ssh_url, branch="master", any_origin=True
                 )
                 assert "No local course copy found" in response.data["message"]
             else:
@@ -298,7 +298,9 @@ class GitReloadAPIViewTestCase(TestCase):
             mocked_get_local_active_branch.assert_called_once_with("mock_repo")
 
             # Verify add_repo was called with ssh_url and default branch for checkout
-            mocked_add_repo.delay.assert_called_once_with(repo=ssh_url, branch="master")
+            mocked_add_repo.delay.assert_called_once_with(
+                repo=ssh_url, branch="master", any_origin=True
+            )
 
             # Verify the response message indicates checkout is happening
             assert "Active branch" in response.data["message"]
@@ -362,7 +364,9 @@ class GitReloadAPIViewTestCase(TestCase):
             mocked_get_local_active_branch.assert_called_once_with("mock_repo")
 
             # Verify add_repo was called with the setting's branch
-            mocked_add_repo.delay.assert_called_once_with(repo=ssh_url, branch="master")
+            mocked_add_repo.delay.assert_called_once_with(
+                repo=ssh_url, branch="master", any_origin=True
+            )
 
             # Verify the response message indicates normal reload
             assert "Triggered reloading branch" in response.data["message"]

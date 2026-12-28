@@ -69,7 +69,9 @@ class GitReloadAPIView(APIView):
                     # it's local copy. We will do the course import instead of reload
 
                     add_repo.delay(
-                        repo=repo_ssh_url, branch=settings.SYSADMIN_DEFAULT_BRANCH
+                        repo=repo_ssh_url,
+                        branch=settings.SYSADMIN_DEFAULT_BRANCH,
+                        any_origin=True,
                     )
                     msg = _(
                         "No local course copy found. Triggered course import from branch: {} of repo: {}"  # noqa: E501
@@ -86,7 +88,9 @@ class GitReloadAPIView(APIView):
                         )
                     elif active_branch != pushed_branch:
                         add_repo.delay(
-                            repo=repo_ssh_url, branch=settings.SYSADMIN_DEFAULT_BRANCH
+                            repo=repo_ssh_url,
+                            branch=settings.SYSADMIN_DEFAULT_BRANCH,
+                            any_origin=True,
                         )
                         msg = _(
                             "Active branch for the local copy of the course is different than the pushed branch."  # noqa: E501
@@ -99,7 +103,9 @@ class GitReloadAPIView(APIView):
                         )
                     else:
                         add_repo.delay(
-                            repo=repo_ssh_url, branch=settings.SYSADMIN_DEFAULT_BRANCH
+                            repo=repo_ssh_url,
+                            branch=settings.SYSADMIN_DEFAULT_BRANCH,
+                            any_origin=True,
                         )
                         msg = _("Triggered reloading branch: {} of repo: {}").format(
                             active_branch, repo_name

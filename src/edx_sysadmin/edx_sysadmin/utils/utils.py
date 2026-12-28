@@ -126,7 +126,7 @@ def is_registration_api_functional():
     """
     # Newer platforms read the setting itself and older ones read it from FEATURES
     if (  # noqa: SIM103
-        settings.ALLOW_PUBLIC_ACCOUNT_CREATION
+        getattr(settings, "ALLOW_PUBLIC_ACCOUNT_CREATION", True)
         and settings.FEATURES.get("ALLOW_PUBLIC_ACCOUNT_CREATION", True)
         and not is_require_third_party_auth_enabled()
     ):
