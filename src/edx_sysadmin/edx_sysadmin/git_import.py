@@ -17,6 +17,7 @@ from celery import shared_task
 from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
 from django.conf import settings
 from django.core import management
+from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from opaque_keys.edx.locator import CourseLocator
@@ -203,6 +204,8 @@ def switch_branch(branch, rdir):
     Raises an appropriate GitImportError exception if there is any issues with changing
     branches.
     """
+    if "\0" in branch:
+        raise GitImportRemoteBranchMissingError
     # Get the latest remote
     try:
         cmd_log(
@@ -308,13 +311,23 @@ def add_repo(  # noqa: PLR0912, PLR0915, C901
         raise GitImportNoDirError(git_repo_dir)
     # pull from git
     repo = repo.rstrip("/")
-    if repo.startswith("-") or not (
-        repo.endswith(".git") or repo.startswith(("http:", "https:", "git:", "file:"))
+    if (
+        repo.startswith("-")
+        or "\0" in repo
+        or not (
+            repo.endswith(".git")
+            or repo.startswith(("http:", "https:", "git:", "file:"))
+        )
     ):
         raise GitImportUrlBadError
+    try:
+        identity = repo_identity(repo)
+    except ValueError:
+        # The error can contain a part of the password
+        raise GitImportUrlBadError from None
 
     if rdir_in:
-        rdir = os.path.basename(rdir_in)  # noqa: PTH119
+        rdir = os.path.basename(str(rdir_in).rstrip("/"))  # noqa: PTH119
     else:
         rdir = repo.rsplit("/", 1)[-1].removesuffix(".git")
     if rdir in ("", ".", ".."):
@@ -329,13 +342,26 @@ def add_repo(  # noqa: PLR0912, PLR0915, C901
             log.error("%s is not a git clone", rdirp)
             raise GitImportCannotPullError
         try:
+            # Unlike git config, this says why git refuses to use the clone
+            cmd_log(["git", "rev-parse", "--git-dir"], rdirp)
             origin = cmd_log(["git", "config", "--get", "remote.origin.url"], rdirp)
-            same_repo = repo_identity(origin.strip()) == repo_identity(repo)
-        except (subprocess.CalledProcessError, ValueError) as ex:
-            log.exception("Unable to check the origin of %s", rdirp)
+            origin = origin.strip()
+            same_repo = repo_identity(origin) == identity
+        except subprocess.CalledProcessError as ex:
+            log.exception("Unable to check the origin of %s: %r", rdirp, ex.output)
             raise GitImportCannotPullError from ex
-        if not (same_repo or any_origin):
-            raise GitImportOtherRepoError(rdir, origin.strip())
+        except ValueError:
+            log.error("The origin of %s is not a valid URL", rdirp)  # noqa: TRY400
+            raise GitImportCannotPullError from None
+        if not same_repo:
+            if not any_origin:
+                raise GitImportOtherRepoError(rdir, origin)
+            log.warning(
+                "%s is a clone of %s, so it is not updated from %s",
+                rdirp,
+                hide_credentials(origin),
+                hide_credentials(repo),
+            )
         # A pull fails if the checked out branch was deleted or force-pushed.
         # With a branch given, switch_branch resets to the remote instead.
         cmd = ["git", "fetch", "--prune"] if branch else ["git", "pull"]
@@ -411,52 +437,58 @@ def add_repo(  # noqa: PLR0912, PLR0915, C901
         logger.addHandler(import_log_handler)
         loggers.append(logger)
 
-    try:
-        import_cmd = importlib.import_module(
-            "cms.djangoapps.contentstore.management.commands.import"
-        )
-        management.call_command(
-            import_cmd.Command(),
-            git_repo_dir,
-            rdir,
-            nostatic=not git_import_static,
-            nopythonlib=not git_import_python_lib,
-            python_lib_filename=python_lib_filename,
-        )
-    except NotImplementedError:
-        raise GitImportUnsupportedStoreError  # noqa: B904
-    except Exception as ex:
-        # A repo without a valid course makes the platform raise all sorts of errors
-        log.exception("Import command failed")
-        raise GitImportXmlImportFailedError from ex
-    finally:
-        # Remove handler hijacks
-        for logger in loggers:
-            logger.setLevel(logging.NOTSET)
-            logger.removeHandler(import_log_handler)
+    # A failed import must not publish a part of the course
+    with transaction.atomic():
+        try:
+            import_cmd = importlib.import_module(
+                "cms.djangoapps.contentstore.management.commands.import"
+            )
+            management.call_command(
+                import_cmd.Command(),
+                git_repo_dir,
+                rdir,
+                nostatic=not git_import_static,
+                nopythonlib=not git_import_python_lib,
+                python_lib_filename=python_lib_filename,
+            )
+        except NotImplementedError:
+            raise GitImportUnsupportedStoreError  # noqa: B904
+        except Exception as ex:
+            # A repo without a valid course makes the platform raise all sorts of errors
+            log.exception("Import command failed")
+            raise GitImportXmlImportFailedError from ex
+        finally:
+            # Remove handler hijacks
+            for logger in loggers:
+                logger.setLevel(logging.NOTSET)
+                logger.removeHandler(import_log_handler)
 
-    ret_import = output.getvalue()
+        ret_import = output.getvalue()
 
-    # extract course ID from output of import-command-run and make symlink
-    # this is needed in order for custom course scripts to work
-    match = re.search(r"(?ms)===> IMPORTING courselike (\S+)", ret_import)
-    if not match:
-        raise GitImportXmlImportFailedError(_("No course was found in the repository."))
+        # extract course ID from output of import-command-run and make symlink
+        # this is needed in order for custom course scripts to work
+        match = re.search(r"(?ms)===> IMPORTING courselike (\S+)", ret_import)
+        if not match:
+            raise GitImportXmlImportFailedError(
+                _("No course was found in the repository.")
+            )
 
-    course_id = match.group(1).split("/")
-    # we need to transform course key extracted from logs into CourseLocator
-    # instance, because we are using split module store and course keys store
-    # as instance of CourseLocator.
-    # Please see common.lib.xmodule.xmodule.modulestore.split_mongo.split.SplitMongoModuleStore#make_course_key  # noqa: E501
-    # We want set course id in CourseGitLog as CourseLocator.
-    # So that in split module environment course id remain consistent as
-    # CourseLocator instance.
-    course_key = CourseLocator(*course_id)
-    try:
-        update_outline_from_modulestore(course_key)
-    except Exception as ex:
-        log.exception("Unable to update the course outline")
-        raise GitImportXmlImportFailedError from ex
+        course_id = match.group(1).split("/")
+        # we need to transform course key extracted from logs into CourseLocator
+        # instance, because we are using split module store and course keys store
+        # as instance of CourseLocator.
+        # Please see common.lib.xmodule.xmodule.modulestore.split_mongo.split.SplitMongoModuleStore#make_course_key  # noqa: E501
+        # We want set course id in CourseGitLog as CourseLocator.
+        # So that in split module environment course id remain consistent as
+        # CourseLocator instance.
+        course_key = CourseLocator(*course_id)
+        try:
+            update_outline_from_modulestore(course_key)
+        except Exception as ex:
+            log.exception("Unable to update the course outline")
+            raise GitImportXmlImportFailedError(
+                _("Unable to update the course outline. The import was not published.")
+            ) from ex
     SignalHandler.course_published.send(sender=course_key.course, course_key=course_key)
     cdir = f"{git_repo_dir}/{course_key.course}"
     log.debug("Studio course dir = %s", cdir)

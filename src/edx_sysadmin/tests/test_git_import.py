@@ -7,10 +7,12 @@ from unittest.mock import patch
 import pytest
 from django.core.management.base import CommandError
 from django.urls import reverse
+from edx_django_utils.cache import RequestCache
 from edx_sysadmin.models import CourseGitLog
 from git import Repo
 from opaque_keys.edx.keys import CourseKey
 from rest_framework import status
+from xmodule.modulestore.tests.django_utils import ModuleStoreIsolationMixin
 
 from edx_sysadmin import git_import
 
@@ -169,8 +171,9 @@ def test_panel_cleans_input(staff_client, location, branch, expected):
 
 
 @pytest.mark.usefixtures("import_command")
-def test_add_repo_uses_given_directory(git_repo_dir, remote):
-    git_import.add_repo(remote, "other_name")
+@pytest.mark.parametrize("directory", ["other_name", "/any/other_name/"])
+def test_add_repo_uses_given_directory(git_repo_dir, remote, directory):
+    git_import.add_repo(remote, directory)
     assert (git_repo_dir / "other_name" / ".git").is_dir()
     assert CourseGitLog.objects.get().repo_dir == "other_name"
 
@@ -198,12 +201,22 @@ def test_add_repo_name_is_not_a_git_option(git_repo_dir, tmp_path, make_repo):
     assert not (tmp_path / "pwned").exists()
 
 
-@pytest.mark.parametrize("location", ["https://host/..", "/...git", "/.git"])
+@pytest.mark.parametrize(
+    ("location", "directory"),
+    [
+        ("https://host/..", None),
+        ("/...git", None),
+        ("/.git", None),
+        ("https://host/a.git", "/"),
+        ("https://host/a.git", "../"),
+        ("https://host/a.git", "./"),
+    ],
+)
 @pytest.mark.usefixtures("git_repo_dir", "import_command")
-def test_add_repo_location_without_a_name(location):
+def test_add_repo_location_without_a_name(location, directory):
     """The repo dir itself, or its parent, must not be used as the clone"""
     with pytest.raises(git_import.GitImportUrlBadError):
-        git_import.add_repo(location)
+        git_import.add_repo(location, directory)
 
 
 @pytest.mark.usefixtures("import_command")
@@ -241,16 +254,28 @@ def test_panel_refuses_other_repo_with_the_same_name(
 
 
 @pytest.mark.usefixtures("import_command")
-def test_webhook_reload_keeps_origin(git_repo_dir, remote):
+def test_webhook_reload_keeps_origin(git_repo_dir, remote, caplog):
     """The SSH URL may not work here, or belong to another repo with the same name"""
     git_import.add_repo(remote)
     commit = Repo(remote.removeprefix("file://")).index.commit("New")
     git_import.add_repo(
-        "git@localhost:other/course_repo.git", None, "main", any_origin=True
+        "https://s3cret@localhost/other/course_repo.git", None, "main", any_origin=True
     )
     clone = Repo(git_repo_dir / "course_repo")
     assert clone.head.commit == commit
     assert clone.remotes.origin.url == remote
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any(
+        remote in warning and "https://***@localhost/other/course_repo.git" in warning
+        for warning in warnings
+    )
+
+
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_webhook_reload_of_same_repo_does_not_warn(remote, caplog):
+    git_import.add_repo(remote)
+    git_import.add_repo(remote, None, "main", any_origin=True)
+    assert "is a clone of" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -329,7 +354,9 @@ def test_add_repo_named_after_the_course(tmp_path, make_repo, caplog):
 @pytest.mark.usefixtures("git_repo_dir", "import_command")
 def test_add_repo_outline_update_fails(remote):
     git_import.update_outline_from_modulestore.side_effect = ValueError("bogus")
-    with pytest.raises(git_import.GitImportXmlImportFailedError):
+    with pytest.raises(
+        git_import.GitImportXmlImportFailedError, match="course outline"
+    ):
         git_import.add_repo(remote)
     assert not CourseGitLog.objects.exists()
 
@@ -434,6 +461,187 @@ def test_import_repo_without_valid_course(staff_client, tmp_path, make_repo, fil
     assert "Unable to run import command." in content
     assert "course.xml" in content
     assert not CourseGitLog.objects.exists()
+
+
+@pytest.fixture
+def real_modulestore():
+    ModuleStoreIsolationMixin.start_modulestore_isolation()
+    yield ModuleStoreIsolationMixin.store
+    ModuleStoreIsolationMixin.end_modulestore_isolation()
+
+
+@pytest.mark.parametrize("failing", ["import", "outline"])
+@pytest.mark.usefixtures("git_repo_dir")
+def test_failed_import_keeps_published_course(
+    staff_client, tmp_path, make_repo, real_modulestore, failing
+):
+    """Runs the real import command"""
+    path = tmp_path / "course_repo.git"
+    repo = make_repo(path)
+
+    def import_course(title, extra=""):
+        (path / "course.xml").write_text(
+            f"""<course org="MITx" course="edx4edx" url_name="2026"
+            display_name="{title}"><chapter url_name="c"><sequential url_name="s">
+            <vertical url_name="v"><html url_name="h">{title}</html>{extra}</vertical>
+            </sequential></chapter></course>"""
+        )
+        repo.index.add(["course.xml"])
+        repo.index.commit(title)
+        response = staff_client.post(
+            reverse("sysadmin:gitimport"),
+            {"action": "add_course", "repo_location": str(path)},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        RequestCache.clear_all_namespaces()
+        html = real_modulestore.get_item(COURSE_KEY.make_usage_key("html", "h"))
+        course = real_modulestore.get_course(COURSE_KEY)
+        return response.content.decode(), course.display_name, html.data
+
+    content, *published = import_course("Old")
+    assert "Added Course" in content
+    assert published == ["Old", "Old"]
+
+    if failing == "import":
+        content, *published = import_course(
+            "New", '<library_content source_library_id="not-a-library-key"/>'
+        )
+        assert "Unable to run import command." in content
+    else:
+        with patch.object(
+            git_import, "update_outline_from_modulestore", side_effect=ValueError
+        ):
+            content, *published = import_course("New")
+        assert "course outline" in content
+    assert published == ["Old", "Old"]
+    assert CourseGitLog.objects.count() == 1
+
+
+BAD_PORT = "https://user:SECRET1/x@example.com/org/course_repo.git"
+
+
+@pytest.mark.parametrize(
+    ("location", "origin", "expected"),
+    [
+        (BAD_PORT, None, "Non usable git url"),
+        ("ssh://user:SECRET1/x@example.com/course_repo.git", None, "Non usable git"),
+        (BAD_PORT, "https://example.com/org/course_repo.git", "Non usable git url"),
+        ("https://example.com/org/course_repo.git", BAD_PORT, "clone or pull failed"),
+    ],
+)
+@pytest.mark.usefixtures("import_command")
+def test_password_with_slash_is_not_shown(  # noqa: PLR0913, PLR0917
+    git_repo_dir, make_repo, staff_client, caplog, location, origin, expected
+):
+    """Such a URL has the start of the password where the port should be"""
+    if origin:
+        make_repo(git_repo_dir / "course_repo").create_remote("origin", origin)
+    response = staff_client.post(
+        reverse("sysadmin:gitimport"),
+        {"action": "add_course", "repo_location": location},
+    )
+    content = response.content.decode()
+    assert expected in content
+    assert "secret1" not in content.lower()
+    logs = [r for r in caplog.records if r.name.startswith("edx_sysadmin")]
+    assert not any("secret1" in caplog.handler.format(r).lower() for r in logs)
+
+
+@pytest.mark.parametrize(
+    ("location", "branch"), [("\0", None), ("", "ma\0in")], ids=["location", "branch"]
+)
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_panel_refuses_nul_byte(staff_client, remote, location, branch):
+    response = staff_client.post(
+        reverse("sysadmin:gitimport"),
+        {
+            "action": "add_course",
+            "repo_location": remote.replace("course_repo", f"course{location}_repo"),
+            "repo_branch": branch or "",
+        },
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert "Added Course" not in response.content.decode()
+
+
+@pytest.mark.usefixtures("import_command")
+def test_clone_owned_by_another_user(git_repo_dir, remote, monkeypatch, caplog):
+    git_import.add_repo(remote)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    with pytest.raises(git_import.GitImportCannotPullError):
+        git_import.add_repo(remote)
+    assert "dubious ownership" in caplog.text
+    assert str(git_repo_dir / "course_repo") in caplog.text
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_clone_without_origin(git_repo_dir, remote):
+    git_import.add_repo(remote)
+    clone = Repo(git_repo_dir / "course_repo")
+    clone.delete_remote(clone.remotes.origin)
+    with pytest.raises(git_import.GitImportCannotPullError):
+        git_import.add_repo(remote)
+
+
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_import_hides_credentials(staff_client, remote, monkeypatch, caplog):
+    """Git reads the local repo instead of the HTTPS URL"""
+    path = remote.removesuffix("course_repo.git")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{path}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://s3cret@example.com/")
+    for _ in range(2):
+        response = staff_client.post(
+            reverse("sysadmin:gitimport"),
+            {
+                "action": "add_course",
+                "repo_location": "https://s3cret@example.com/course_repo.git",
+            },
+        )
+        content = response.content.decode()
+        assert "Added Course" in content
+        assert "s3cret" not in content
+    assert "https://***@example.com/course_repo.git" in caplog.text
+    logs = [r.getMessage() for r in caplog.records if r.name.startswith("edx_sysadmin")]
+    assert not any("s3cret" in message for message in logs)
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_through_equivalent_url(git_repo_dir, remote):
+    git_import.add_repo(remote)
+    path = remote.removeprefix("file://")
+    commit = Repo(path).index.commit("New")
+    git_import.add_repo(path)
+    assert Repo(git_repo_dir / "course_repo").head.commit == commit
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_switches_branch_despite_local_changes(git_repo_dir, remote):
+    source = Repo(remote.removeprefix("file://"))
+    for branch in ("live", "main"):
+        source.git.checkout(branch)
+        (git_repo_dir.parent / "remote" / "course_repo.git" / "a.txt").write_text(
+            branch
+        )
+        source.index.add(["a.txt"])
+        source.index.commit(branch)
+
+    git_import.add_repo(remote, None, "main")
+    file = git_repo_dir / "course_repo" / "a.txt"
+    # The first switch creates the local branch `live`, the second one uses `main`
+    for branch in ("live", "main"):
+        file.write_text("changed")
+        git_import.add_repo(remote, None, branch)
+        assert file.read_text() == branch
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_replaces_empty_course_dir(git_repo_dir, remote):
+    (git_repo_dir / "edx4edx").mkdir()
+    git_import.add_repo(remote)
+    assert (git_repo_dir / "edx4edx").resolve() == git_repo_dir / "course_repo"
 
 
 def test_panel_removes_log_handlers_after_unexpected_error(staff_client):
