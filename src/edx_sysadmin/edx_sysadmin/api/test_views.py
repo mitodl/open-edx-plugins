@@ -330,7 +330,7 @@ class GitReloadAPIViewTestCase(TestCase):
     ):
         """
         Test GitReloadAPIView when local repo's active branch matches the pushed branch.
-        This should trigger a normal reload without checkout.
+        This should trigger a reload of the configured branch.
         """
         payload = {
             "repository": {

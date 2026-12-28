@@ -86,30 +86,25 @@ class GitReloadAPIView(APIView):
                         err_msg = _(
                             "Couldn't determine the active branch for the local repository"  # noqa: E501
                         )
-                    elif active_branch != pushed_branch:
-                        add_repo.delay(
-                            repo=repo_ssh_url,
-                            branch=settings.SYSADMIN_DEFAULT_BRANCH,
-                            any_origin=True,
-                        )
-                        msg = _(
-                            "Active branch for the local copy of the course is different than the pushed branch."  # noqa: E501
-                            "Triggered reloading after checkout from branch: {} to branch: {} of repo: {}"  # noqa: E501
-                        ).format(
-                            active_branch, settings.SYSADMIN_DEFAULT_BRANCH, repo_name
-                        )
-                        return self.get_reload_response(
-                            msg=msg, status_code=status.HTTP_200_OK
-                        )
                     else:
                         add_repo.delay(
                             repo=repo_ssh_url,
                             branch=settings.SYSADMIN_DEFAULT_BRANCH,
                             any_origin=True,
                         )
-                        msg = _("Triggered reloading branch: {} of repo: {}").format(
-                            active_branch, repo_name
-                        )
+                        if active_branch != pushed_branch:
+                            msg = _(
+                                "Active branch for the local copy of the course is different than the pushed branch."  # noqa: E501
+                                "Triggered reloading after checkout from branch: {} to branch: {} of repo: {}"  # noqa: E501
+                            ).format(
+                                active_branch,
+                                settings.SYSADMIN_DEFAULT_BRANCH,
+                                repo_name,
+                            )
+                        else:
+                            msg = _(
+                                "Triggered reloading branch: {} of repo: {}"
+                            ).format(active_branch, repo_name)
                         return self.get_reload_response(
                             msg=msg, status_code=status.HTTP_200_OK
                         )
