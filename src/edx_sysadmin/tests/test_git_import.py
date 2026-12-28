@@ -219,7 +219,7 @@ def test_panel_refuses_other_repo_with_the_same_name(
 ):
     git_import.add_repo(remote)
     clone = Repo(git_repo_dir / "course_repo")
-    clone.remotes.origin.set_url("https://s3cret@example.com/org/course_repo.git")
+    clone.remotes.origin.set_url("https://s3cret@example.com/<b>/course_repo.git")
     commit = clone.head.commit
 
     response = staff_client.post(
@@ -232,7 +232,8 @@ def test_panel_refuses_other_repo_with_the_same_name(
     )
     content = response.content.decode()
     assert (
-        "already has a clone of https://***@example.com/org/course_repo.git" in content
+        "already has a clone of https://***@example.com/&lt;b&gt;/course_repo.git"
+        in content
     )
     assert "s3cret" not in content
     assert clone.head.commit == commit
@@ -257,7 +258,10 @@ def test_webhook_reload_keeps_origin(git_repo_dir, remote):
     [
         ("git@github.com:org/course.git", True),
         ("git@github.com:/org/course.git", True),
-        ("ssh://git@github.com:22/Org/course.git", True),
+        ("ssh://git@GitHub.com:22/org/course.git", True),
+        ("https://github.com:443/org/course.git", True),
+        ("https://github.com:8443/org/course.git", False),
+        ("https://github.com/Org/course.git", False),
         ("https://token@github.com/org/course/", True),
         ("https://github.com/fork/course.git", False),
         ("https://gitlab.com/org/course.git", False),

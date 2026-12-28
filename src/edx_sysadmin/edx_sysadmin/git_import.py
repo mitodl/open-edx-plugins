@@ -32,6 +32,7 @@ from edx_sysadmin.utils.utils import (
 log = logging.getLogger(__name__)
 
 DEFAULT_GIT_REPO_DIR = "/openedx/course_repos"
+DEFAULT_PORTS = {"git": 9418, "http": 80, "https": 443, "ssh": 22}
 
 
 # pylint: disable=raise-missing-from
@@ -181,9 +182,10 @@ def cmd_log(cmd, cwd):
 
 
 def repo_identity(repo):
-    """Return the host and path of a repo, which its HTTPS and SSH URLs share"""
+    """Return the host, custom port and path, which a repo's HTTPS and SSH URLs share"""
     url = urlsplit(repo if "://" in repo else f"ssh://{repo.replace(':', '/', 1)}")
-    return url.hostname, url.path.strip("/").removesuffix(".git").lower()
+    port = None if url.port == DEFAULT_PORTS.get(url.scheme) else url.port
+    return url.hostname, port, url.path.strip("/").removesuffix(".git")
 
 
 def switch_branch(branch, rdir):
