@@ -361,7 +361,7 @@ class GitReloadAPIViewTestCase(TestCase):
             mocked_get_local_course_repo.assert_called_once_with(repo_name)
             mocked_get_local_active_branch.assert_called_once_with("mock_repo")
 
-            # Verify add_repo was called with just ssh_url
+            # Verify add_repo was called with the setting's branch
             mocked_add_repo.delay.assert_called_once_with(repo=ssh_url, branch="master")
 
             # Verify the response message indicates normal reload

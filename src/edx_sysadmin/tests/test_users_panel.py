@@ -31,10 +31,7 @@ FORM_DATA = {
 
 
 def set_registration_api(settings, *, enabled, extra_fields=None):
-    settings.FEATURES = {
-        **settings.FEATURES,
-        "ALLOW_PUBLIC_ACCOUNT_CREATION": enabled,
-    }
+    settings.ALLOW_PUBLIC_ACCOUNT_CREATION = enabled
     settings.ENABLE_REQUIRE_THIRD_PARTY_AUTH = False
     settings.REGISTRATION_EXTRA_FIELDS = extra_fields or {}
 
@@ -63,6 +60,13 @@ def test_is_registration_api_functional(
     set_registration_api(settings, enabled=public_creation)
     settings.ENABLE_REQUIRE_THIRD_PARTY_AUTH = require_third_party_auth
     assert is_registration_api_functional() is expected
+
+
+@pytest.mark.parametrize("in_features", [True, False])
+def test_registration_api_needs_both_public_creation_settings(settings, in_features):
+    set_registration_api(settings, enabled=in_features)
+    settings.FEATURES = {"ALLOW_PUBLIC_ACCOUNT_CREATION": not in_features}
+    assert is_registration_api_functional() is False
 
 
 @pytest.mark.parametrize(
@@ -167,10 +171,11 @@ def test_create_user_in_db_duplicate_username(staff_client):
 
 
 @pytest.mark.usefixtures("db_registration")
-def test_create_user_in_db_escapes_username(staff_client):
-    username = "<script>alert(1)</script>"
-    response = staff_client.post(URL, {**FORM_DATA, "username": username})
-    assert username not in response.content.decode()
+def test_create_user_in_db_escapes_email(staff_client):
+    email = '"<b>x</b>"@example.com'
+    UserFactory.create(email=email)
+    response = staff_client.post(URL, {**FORM_DATA, "email": email})
+    assert "with email: &quot;&lt;b&gt;x" in response.content.decode()
 
 
 @pytest.mark.parametrize("username", ["has space/slash", "a", "x" * 31])
@@ -222,13 +227,32 @@ def test_create_user_through_api_errors(staff_client, api_url):
             "username": [{"user_message": "Taken <script>alert(1)</script>"}],
             "error_code": "duplicate-username",
             "email": [],
+            "username_suggestions": ["taken_1", "taken_2"],
         },
     )
     content = staff_client.post(URL, FORM_DATA).content.decode()
     assert "Account could not be created due to following error(s)" in content
     assert "<li> username: Taken &lt;script&gt;alert(1)&lt;/script&gt; </li>" in content
     assert "<li> error_code: duplicate-username </li>" in content
+    assert "<li> username_suggestions: taken_1, taken_2 </li>" in content
     assert "<li> email" not in content
+
+
+@responses.activate
+def test_create_user_through_api_escapes_username(staff_client, api_url):
+    username = "<script>alert(1)</script>"
+    responses.post(api_url, json={"success": True})
+    response = staff_client.post(URL, {**FORM_DATA, "username": username})
+    assert "registered through API" in response.content.decode()
+    assert username not in response.content.decode()
+
+
+@responses.activate
+def test_create_user_through_api_redirect_is_an_error(staff_client, api_url):
+    responses.post(api_url, status=301, headers={"Location": f"{api_url}form"})
+    responses.get(f"{api_url}form", json={"fields": []})
+    response = staff_client.post(URL, FORM_DATA)
+    assert "following error(s): HTTP 301" in response.content.decode()
 
 
 @pytest.mark.parametrize(

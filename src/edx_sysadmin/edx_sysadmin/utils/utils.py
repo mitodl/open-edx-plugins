@@ -114,7 +114,7 @@ def is_registration_api_functional():
     """
     Check if User Registration API "/user_api/v1/account/registration/" is functional
     or not depending upon two environment variables
-    "settings.FEATURES['ALLOW_PUBLIC_ACCOUNT_CREATION']" and
+    "settings.ALLOW_PUBLIC_ACCOUNT_CREATION" and
     "settings.ENABLE_REQUIRE_THIRD_PARTY_AUTH"
 
     Arguments:
@@ -124,8 +124,10 @@ def is_registration_api_functional():
     Boolean - True if User Registration API "/user_api/v1/account/registration/"
     is functional.
     """
+    # Newer platforms read the setting itself and older ones read it from FEATURES
     if (  # noqa: SIM103
-        settings.FEATURES["ALLOW_PUBLIC_ACCOUNT_CREATION"]
+        settings.ALLOW_PUBLIC_ACCOUNT_CREATION
+        and settings.FEATURES.get("ALLOW_PUBLIC_ACCOUNT_CREATION", True)
         and not is_require_third_party_auth_enabled()
     ):
         return True
@@ -216,7 +218,13 @@ def make_reg_api_request(data):
         get_lms_root_url(), reverse("user_api_registration")
     )
     try:
-        resp = requests.post(api_endpoint, data=data, timeout=REGISTRATION_API_TIMEOUT)
+        # A followed redirect becomes a GET, which returns 200 without registering
+        resp = requests.post(
+            api_endpoint,
+            data=data,
+            timeout=REGISTRATION_API_TIMEOUT,
+            allow_redirects=False,
+        )
     except requests.RequestException as err:
         logger.exception("Request to the registration API failed")
         context["error_message"] = (
@@ -231,7 +239,9 @@ def make_reg_api_request(data):
     else:
         context["error_message"] = Text("{}: {}").format(
             _("Account could not be created due to following error(s)"),
-            transform_error_message(resp.content),
+            transform_error_message(resp.content)
+            if resp.content
+            else f"HTTP {resp.status_code}",
         )
 
     return context
@@ -266,11 +276,14 @@ def transform_error_message(resp_content):
     message = ""
     for error_key, error_content in content.items():
         if error_content:
-            error_message = (
-                str(error_content[0].get("user_message"))
-                if isinstance(error_content, list)
-                else error_content
-            )
+            error_message = error_content
+            if isinstance(error_content, list):
+                # Mostly {"user_message": ...}, but username_suggestions has strings
+                error_message = (
+                    str(error_content[0].get("user_message"))
+                    if isinstance(error_content[0], dict)
+                    else ", ".join(error_content)
+                )
             message += Text("{li_start} {error_key}: {error_content} {li_end}").format(
                 li_start=HTML("<li>"),
                 error_key=error_key,

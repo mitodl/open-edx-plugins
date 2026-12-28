@@ -177,9 +177,65 @@ def test_add_repo_uses_given_directory(git_repo_dir, remote):
 def test_add_repo_location_is_not_a_git_option(git_repo_dir, make_repo):
     """git would run the --upload-pack command"""
     make_repo(git_repo_dir / "course.git")
-    with pytest.raises(git_import.GitImportCannotPullError):
+    with pytest.raises(git_import.GitImportUrlBadError):
         git_import.add_repo("--upload-pack=touch${IFS}pwned&&/course.git")
     assert not (git_repo_dir / "pwned").exists()
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_name_is_not_a_git_option(git_repo_dir, tmp_path, make_repo):
+    """git would run the hooks that the cloned repo contains"""
+    repo = make_repo(tmp_path / "remote" / "--config=core.hooksPath=hooks")
+    hook = tmp_path / "remote" / repo.working_dir / "hooks" / "post-checkout"
+    hook.parent.mkdir()
+    hook.write_text(f"#!/bin/sh\ntouch {tmp_path}/pwned\n")
+    hook.chmod(0o755)
+    repo.index.add(["hooks/post-checkout"])
+    repo.index.commit("Hook")
+    git_import.add_repo(f"file://{repo.working_dir}")
+    assert (git_repo_dir / "--config=core.hooksPath=hooks").is_dir()
+    assert not (tmp_path / "pwned").exists()
+
+
+@pytest.mark.parametrize("location", ["https://host/..", "/...git", "/.git"])
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_add_repo_location_without_a_name(location):
+    """The repo dir itself, or its parent, must not be used as the clone"""
+    with pytest.raises(git_import.GitImportUrlBadError):
+        git_import.add_repo(location)
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_location_with_trailing_slash(git_repo_dir, remote):
+    git_import.add_repo(f"{remote}/")
+    assert (git_repo_dir / "course_repo" / ".git").is_dir()
+
+
+@pytest.mark.usefixtures("import_command")
+def test_add_repo_same_name_from_another_place(
+    git_repo_dir, remote, tmp_path, make_repo
+):
+    git_import.add_repo(remote, None, "main")
+    other = make_repo(tmp_path / "other_org" / "course_repo.git")
+    commit = other.index.commit("Another course")
+    git_import.add_repo(f"file://{other.working_dir}", None, "main")
+    assert Repo(git_repo_dir / "course_repo").head.commit == commit
+
+
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_add_repo_named_after_the_course(tmp_path, make_repo, caplog):
+    make_repo(tmp_path / "edx4edx.git")
+    git_import.add_repo(f"file://{tmp_path}/edx4edx.git")
+    assert "Failed to remove course directory" not in caplog.text
+    assert CourseGitLog.objects.count() == 1
+
+
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_add_repo_outline_update_fails(remote):
+    git_import.update_outline_from_modulestore.side_effect = ValueError("bogus")
+    with pytest.raises(git_import.GitImportXmlImportFailedError):
+        git_import.add_repo(remote)
+    assert not CourseGitLog.objects.exists()
 
 
 @pytest.mark.usefixtures("import_command")
@@ -282,6 +338,18 @@ def test_import_repo_without_valid_course(staff_client, tmp_path, make_repo, fil
     assert "Unable to run import command." in content
     assert "course.xml" in content
     assert not CourseGitLog.objects.exists()
+
+
+def test_panel_removes_log_handlers_after_unexpected_error(staff_client):
+    logger = logging.getLogger("edx_sysadmin.git_import")
+    handlers = list(logger.handlers)
+    data = {"action": "add_course", "repo_location": "https://example.com/a.git"}
+    with (
+        patch("edx_sysadmin.views.git_import.add_repo", side_effect=RuntimeError),
+        pytest.raises(RuntimeError),
+    ):
+        staff_client.post(reverse("sysadmin:gitimport"), data)
+    assert logger.handlers == handlers
 
 
 def test_panel_rejects_bad_location(staff_client):

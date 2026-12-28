@@ -249,7 +249,8 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
     if not os.path.isdir(git_repo_dir):  # noqa: PTH112
         raise GitImportNoDirError(git_repo_dir)
     # pull from git
-    if not (
+    repo = repo.rstrip("/")
+    if repo.startswith("-") or not (
         repo.endswith(".git") or repo.startswith(("http:", "https:", "git:", "file:"))
     ):
         raise GitImportUrlBadError
@@ -258,6 +259,8 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
         rdir = os.path.basename(rdir_in)  # noqa: PTH119
     else:
         rdir = repo.rsplit("/", 1)[-1].removesuffix(".git")
+    if rdir in ("", ".", ".."):
+        raise GitImportUrlBadError
     log.debug("rdir = %s", rdir)
 
     rdirp = f"{git_repo_dir}/{rdir}"
@@ -279,6 +282,9 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
 
     cwd = os.path.abspath(cwd)  # noqa: PTH100
     try:
+        if cwd != os.path.abspath(git_repo_dir):  # noqa: PTH100
+            # The directory may be a clone of another repo with the same name
+            cmd_log(["git", "remote", "set-url", "--", "origin", repo], cwd=cwd)
         ret_git = cmd_log(cmd, cwd=cwd)
     except subprocess.CalledProcessError as ex:
         log.exception("Error running git pull: %r", ex.output)
@@ -379,12 +385,20 @@ def add_repo(repo, rdir_in=None, branch=None):  # noqa: PLR0912, PLR0915, C901
     # So that in split module environment course id remain consistent as
     # CourseLocator instance.
     course_key = CourseLocator(*course_id)
-    update_outline_from_modulestore(course_key)
+    try:
+        update_outline_from_modulestore(course_key)
+    except Exception as ex:
+        log.exception("Unable to update the course outline")
+        raise GitImportXmlImportFailedError from ex
     SignalHandler.course_published.send(sender=course_key.course, course_key=course_key)
     cdir = f"{git_repo_dir}/{course_key.course}"
     log.debug("Studio course dir = %s", cdir)
 
-    if os.path.exists(cdir) and not os.path.islink(cdir):  # noqa: PTH110, PTH114
+    if (
+        cdir != rdirp
+        and os.path.exists(cdir)  # noqa: PTH110
+        and not os.path.islink(cdir)  # noqa: PTH114
+    ):
         log.debug("   -> exists, but is not symlink")
         try:
             os.rmdir(os.path.abspath(cdir))  # noqa: PTH106, PTH100
