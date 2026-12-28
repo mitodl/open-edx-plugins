@@ -147,7 +147,9 @@ class GitCourseDetailsAPIView(APIView):
         """
         try:
             course_dir = request.GET.get("courseDir")
-            if course_dir:
+            if course_dir and ("/" in course_dir or course_dir in (".", "..")):
+                err_msg = "Invalid course directory name"
+            elif course_dir:
                 return Response(
                     self.git_info_for_course(course_dir),
                     status=status.HTTP_200_OK,
@@ -175,7 +177,7 @@ class GitCourseDetailsAPIView(APIView):
             git_repo_dir = getattr(settings, "GIT_REPO_DIR", DEFAULT_GIT_REPO_DIR)
             git_dir = get_path(git_repo_dir) / course_dir
             if not git_dir.exists():
-                return ["", "", ""]
+                return {"commit": "", "author": "", "date": ""}
 
         cmd = [
             "git",

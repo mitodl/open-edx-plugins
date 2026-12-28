@@ -109,7 +109,25 @@ def test_git_details_needs_course_dir(staff_client, details_url):
 def test_git_details_unknown_course(staff_client, details_url):
     response = staff_client.get(details_url, {"courseDir": "missing"})
     assert response.status_code == status.HTTP_200_OK
-    assert response.json() == ["", "", ""]
+    assert response.json() == {"commit": "", "author": "", "date": ""}
+
+
+@pytest.mark.parametrize(
+    "course_dir", ["../outside", "{tmp}/outside", "a/b", ".", ".."]
+)
+def test_git_details_stays_in_course_dirs(  # noqa: PLR0913, PLR0917
+    staff_client, details_url, settings, tmp_path, make_repo, course_dir
+):
+    settings.DATA_DIR = tmp_path / "data"
+    settings.GIT_REPO_DIR = tmp_path / "repos"
+    for repo in (".", "outside", "data", "data/a/b"):
+        make_repo(tmp_path / repo)
+
+    response = staff_client.get(
+        details_url, {"courseDir": course_dir.format(tmp=tmp_path)}
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json() == {"message": "Invalid course directory name"}
 
 
 @pytest.mark.parametrize("setting", ["DATA_DIR", "GIT_REPO_DIR"])
