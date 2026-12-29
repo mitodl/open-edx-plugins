@@ -564,6 +564,17 @@ def test_panel_refuses_nul_byte(staff_client, remote, location, branch):
     assert "Added Course" not in response.content.decode()
 
 
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_branch_is_not_read_as_a_git_option(tmp_path, make_repo):
+    """Cloning creates a local branch with this name if it is the remote's default"""
+    path = tmp_path / "course_repo.git"
+    repo = make_repo(path)
+    repo.git.update_ref("refs/heads/--detach", "HEAD")
+    repo.git.symbolic_ref("HEAD", "refs/heads/--detach")
+    with pytest.raises(git_import.GitImportRemoteBranchMissingError):
+        git_import.add_repo(str(path), branch="--detach")
+
+
 @pytest.mark.usefixtures("import_command")
 def test_clone_owned_by_another_user(git_repo_dir, remote, monkeypatch, caplog):
     git_import.add_repo(remote)

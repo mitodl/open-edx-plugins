@@ -204,7 +204,7 @@ def switch_branch(branch, rdir):
     Raises an appropriate GitImportError exception if there is any issues with changing
     branches.
     """
-    if "\0" in branch:
+    if branch.startswith("-") or "\0" in branch:
         raise GitImportRemoteBranchMissingError
     # Get the latest remote
     try:
