@@ -1,6 +1,6 @@
 [project]
 name = "ol-openedx-course-utilities"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open edX CMS management commands for courses that have no models or settings of their own."
 authors = [
   {name = "MIT Office of Digital Learning"}
@@ -10,6 +10,7 @@ readme = "README.rst"
 requires-python = ">=3.11"
 dependencies = [
   "Django>=5.2",
+  "boto3",
   "requests",
 ]
 

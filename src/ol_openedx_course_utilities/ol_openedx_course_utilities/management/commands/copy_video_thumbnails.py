@@ -1,7 +1,9 @@
-"""Copy a course's missing video thumbnails from another edxapp's public media URL."""
+"""Copy a course's missing video thumbnails from another edxapp's media storage."""
 
+from functools import cached_property
 from urllib.parse import quote
 
+import boto3
 import requests
 from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand, CommandError
@@ -17,12 +19,22 @@ class Command(BaseCommand):
     help = __doc__
 
     def add_arguments(self, parser):
-        """Add the course key and the source media URL."""
+        """Add the course key and the source media location."""
         parser.add_argument("course_key", help="Course key on this instance.")
         parser.add_argument(
             "source_base_url",
-            help="e.g. https://xpro-production-edxapp-storage.s3.amazonaws.com/media/",
+            help=(
+                "Public URL, e.g. "
+                "https://xpro-production-edxapp-storage.s3.amazonaws.com/media/, or "
+                "s3://xpro-production-edxapp-storage/media/ to read with this "
+                "instance's AWS credentials."
+            ),
         )
+
+    @cached_property
+    def s3_client(self):
+        """S3 client using this instance's own AWS credentials."""
+        return boto3.client("s3")
 
     def handle(self, course_key, source_base_url, **options):  # noqa: ARG002
         """Copy each thumbnail key that is missing from local storage."""
@@ -56,6 +68,8 @@ class Command(BaseCommand):
         if storage.exists(key):
             self.stdout.write(f"skipped {key}")
             return True
+        if source_base_url.startswith("s3://"):
+            return self.copy_from_s3(storage, key, source_base_url)
         url = f"{source_base_url.rstrip('/')}/{quote(key)}"
         response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
         content_type = response.headers.get("Content-Type", "")
@@ -66,3 +80,20 @@ class Command(BaseCommand):
             return True
         self.stderr.write(f"missing {key}: HTTP {response.status_code} {content_type}")
         return False
+
+    def copy_from_s3(self, storage, key, source_base_url):
+        """Copy one thumbnail from an ``s3://bucket/prefix/`` source.
+
+        A failed read raises, and ``handle`` reports the key as missing.
+        """
+        bucket, _, prefix = source_base_url.removeprefix("s3://").partition("/")
+        prefix = prefix.strip("/")
+        source_key = f"{prefix}/{key}" if prefix else key
+        source = self.s3_client.get_object(Bucket=bucket, Key=source_key)
+        content_type = source.get("ContentType", "")
+        if not content_type.startswith("image/"):
+            self.stderr.write(f"missing {key}: {content_type}")
+            return False
+        storage.save(key, ContentFile(source["Body"].read()))
+        self.stdout.write(f"copied {key}")
+        return True

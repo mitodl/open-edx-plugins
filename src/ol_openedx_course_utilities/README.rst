@@ -39,25 +39,35 @@ Course export only carries each thumbnail's storage key
 instance's bucket, so thumbnails are broken on the target. This command
 downloads the missing files and saves them under the same keys.
 
-Run it on the target instance after importing the course, passing the public
-base URL of the source instance's media storage:
+Run it on the target instance after importing the course, passing the source
+instance's media storage, either as a public URL:
 
 .. code-block:: bash
 
     ./manage.py cms copy_video_thumbnails "course-v1:ORG+NUMBER+RUN" \
         https://xpro-production-edxapp-storage.s3.amazonaws.com/media/
 
-The source objects must be publicly readable. Every MIT OL edxapp storage
-bucket allows public reads on ``media/video-images/*``, so no AWS credentials
-are needed. Files are written through edx-val's configured image storage
+or as an S3 location:
+
+.. code-block:: bash
+
+    ./manage.py cms copy_video_thumbnails "course-v1:ORG+NUMBER+RUN" \
+        s3://xpro-production-edxapp-storage/media/
+
+With a URL, the source objects must be publicly readable. With ``s3://``, they
+are read with the target instance's own AWS credentials, which need
+``s3:GetObject`` on the source's ``media/video-images/*``. Without
+``s3:ListBucket``, S3 answers ``AccessDenied`` for a file that doesn't exist too.
+
+Files are written through edx-val's configured image storage
 (``VIDEO_IMAGE_SETTINGS``).
 
 For each thumbnail key of the course the command prints one line:
 
 * ``skipped <key>``: already in local storage, never overwritten;
-* ``copied <key>``: downloaded from ``<source base URL><key>`` and saved under the same key;
-* ``missing <key>: ...``: the download failed, the response wasn't an image
-  (usually a wrong base URL), or storage rejected the key. Nothing is saved
+* ``copied <key>``: read from ``<source><key>`` and saved under the same key;
+* ``missing <key>: ...``: the read failed, the file wasn't an image
+  (usually a wrong source), or storage rejected the key. Nothing is saved
   and the other keys still run.
 
 If any key is missing, the command ends with a ``CommandError`` (exit status
