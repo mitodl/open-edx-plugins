@@ -13,6 +13,8 @@ from ol_openedx_git_auto_export.constants import (
     EXPORT_DEBOUNCE_DELAY,
     EXPORT_DEBOUNCE_PENDING_TTL,
     EXPORT_DEBOUNCE_TOKEN_TTL,
+    EXPORT_LOCK_MARGIN,
+    EXPORT_TIME_LIMIT,
     STALE_GIT_LOCK_AGE,
 )
 from ol_openedx_git_auto_export.exceptions import ContentNotFoundError
@@ -112,6 +114,21 @@ def test_queue_export_task_routes_to_the_configured_queue(queue):
     assert mock_apply_async.call_args.kwargs["queue"] == queue
 
 
+@pytest.mark.parametrize("limit", [600, 1800])
+def test_queue_export_task_sends_the_configured_time_limit(limit):
+    """Celery enforces the limit carried by the message, and the worker sizes
+    the export lock from it, so the setting must travel with each export."""
+    with (
+        override_settings(GIT_AUTO_EXPORT_TIME_LIMIT=limit),
+        mock.patch(
+            "ol_openedx_git_auto_export.tasks.async_export_to_git.apply_async"
+        ) as mock_apply_async,
+    ):
+        queue_export_task("lib:org:slug", None, "a-token")
+
+    assert mock_apply_async.call_args.kwargs["time_limit"] == limit
+
+
 @pytest.mark.parametrize(
     ("age", "unlocked"),
     [(STALE_GIT_LOCK_AGE + 1, True), (STALE_GIT_LOCK_AGE - 30, False), (None, True)],
@@ -136,11 +153,22 @@ def test_export_lock_expires():
     """A worker that dies without unwinding never releases its lock, so
     only the TTL stops every later export from waiting forever."""
     cache.clear()
-    with mock.patch("ol_openedx_git_auto_export.utils.EXPORT_LOCK_TTL", 1):
-        assert acquire_export_lock("lib:org:slug") is True
-        assert acquire_export_lock("lib:org:slug") is False
+    with mock.patch("ol_openedx_git_auto_export.utils.EXPORT_LOCK_MARGIN", 0):
+        assert acquire_export_lock("lib:org:slug", 1) is True
+        assert acquire_export_lock("lib:org:slug", 1) is False
         time.sleep(1.1)
-        assert acquire_export_lock("lib:org:slug") is True
+        assert acquire_export_lock("lib:org:slug", 1) is True
+
+
+def test_export_lock_outlives_the_time_limit():
+    """A lock that lapsed while its export was still writing would let a
+    second export start on the same clone."""
+    with mock.patch(
+        "ol_openedx_git_auto_export.utils.cache.add", return_value=True
+    ) as mock_add:
+        acquire_export_lock("lib:org:slug", 1800)
+
+    assert mock_add.call_args.kwargs["timeout"] == 1800 + EXPORT_LOCK_MARGIN
 
 
 class TestBurstStart(TestCase):
@@ -324,6 +352,7 @@ class TestExportDebounce(TestCase):
                 args=[str(library_key), "a-user"],
                 kwargs={"token": tokens[0]},
                 countdown=EXPORT_DEBOUNCE_DELAY,
+                time_limit=EXPORT_TIME_LIMIT,
                 queue=None,
             )
 
@@ -367,6 +396,7 @@ class TestExportDebounce(TestCase):
                 args=[str(course_key), None],
                 kwargs={"token": tokens[0]},
                 countdown=EXPORT_DEBOUNCE_DELAY,
+                time_limit=EXPORT_TIME_LIMIT,
                 queue=None,
             )
 

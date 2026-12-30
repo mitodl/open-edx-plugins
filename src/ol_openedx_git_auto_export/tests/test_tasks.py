@@ -21,7 +21,7 @@ from django.db import DatabaseError, connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from ol_openedx_git_auto_export.constants import EXPORT_MAX_WAIT
+from ol_openedx_git_auto_export.constants import EXPORT_MAX_WAIT, EXPORT_TIME_LIMIT
 from ol_openedx_git_auto_export.exceptions import ContentNotFoundError
 from ol_openedx_git_auto_export.models import (
     ContentGitExportLog,
@@ -323,6 +323,28 @@ class TestExportLock(TestCase):
 
     def setUp(self):
         cache.clear()
+
+    def test_the_lock_follows_the_limit_celery_enforces(self):
+        """Celery kills the export at the limit sent with the message, not the
+        worker's own default, so a worker still on an older default must lock
+        for the sent limit. A message without one gets the task default."""
+        for sent, enforced in ((1800, 1800), (None, EXPORT_TIME_LIMIT)):
+            with self.subTest(sent=sent), ExitStack() as stack:
+                mock_export_collaborators(stack)
+                acquire = stack.enter_context(
+                    mock.patch(
+                        "ol_openedx_git_auto_export.tasks.acquire_export_lock",
+                        return_value=True,
+                    )
+                )
+                timelimit = (sent, None) if sent else None
+                async_export_to_git.push_request(timelimit=timelimit)
+                try:
+                    async_export_to_git(CONTENT_KEY, user=USER)
+                finally:
+                    async_export_to_git.pop_request()
+
+                acquire.assert_called_once_with(CONTENT_KEY, enforced)
 
     def test_export_holds_the_lock_and_releases_it(self):
         lock_key = export_lock_cache_key(CONTENT_KEY)
