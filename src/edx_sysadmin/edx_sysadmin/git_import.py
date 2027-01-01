@@ -199,26 +199,13 @@ def repo_identity(repo):
 def switch_branch(branch, rdir):
     """
     Determine how to change the branch of the repo, and then
-    use the appropriate git commands to do so.
+    use the appropriate git commands to do so. The repo must be fetched already.
 
     Raises an appropriate GitImportError exception if there is any issues with changing
     branches.
     """
     if branch.startswith("-") or "\0" in branch:
         raise GitImportRemoteBranchMissingError
-    # Get the latest remote
-    try:
-        cmd_log(
-            [
-                "git",
-                "fetch",
-            ],
-            rdir,
-        )
-    except subprocess.CalledProcessError as ex:
-        log.exception("Unable to fetch remote: %r", ex.output)
-        raise GitImportCannotBranchError  # noqa: B904
-
     # Check if the branch is available from the remote.
     cmd = [
         "git",
@@ -344,7 +331,7 @@ def add_repo(  # noqa: PLR0912, PLR0915, C901
 
     cwd = os.path.abspath(cwd)  # noqa: PTH100
     try:
-        ret_git = cmd_log(cmd, cwd=cwd)
+        ret_git = hide_credentials(cmd_log(cmd, cwd=cwd))
     except subprocess.CalledProcessError as ex:
         log.exception("Error running git pull: %r", ex.output)
         raise GitImportCannotPullError  # noqa: B904

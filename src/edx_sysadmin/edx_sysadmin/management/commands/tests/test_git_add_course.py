@@ -231,12 +231,12 @@ class TestGitAddCourse(SharedModuleStoreTestCase):
         glog = git_import.log
         glog.addHandler(test_log_handler)
 
-        # Move remote so fetch fails
+        # Move remote so it can't be read
         shutil.move(bare_repo, f"{settings.TEST_ROOT}/not_bare.git")
         try:
             git_import.switch_branch("master", rdir)
         except GitImportError:
-            assert "Unable to fetch remote" in output.getvalue()
+            assert "Getting a list of remote branches failed" in output.getvalue()
         shutil.move(f"{settings.TEST_ROOT}/not_bare.git", bare_repo)
         output.truncate(0)
 

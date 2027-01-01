@@ -138,7 +138,6 @@ def test_add_repo_import_fails(remote, import_command, error, expected):
     ("failing", "expected"),
     [
         (("clone",), git_import.GitImportCannotPullError),
-        (("fetch",), git_import.GitImportCannotBranchError),
         (("ls-remote",), git_import.GitImportCannotBranchError),
         (("checkout",), git_import.GitImportCannotBranchError),
         (("log",), git_import.GitImportBadRepoError),
@@ -151,6 +150,16 @@ def test_add_repo_git_command_fails(
 ):
     fail_git(*failing)
     with pytest.raises(expected):
+        git_import.add_repo(remote, None, "live")
+    import_command.assert_not_called()
+
+
+@pytest.mark.usefixtures("git_repo_dir")
+def test_add_repo_update_fails(remote, import_command, fail_git):
+    git_import.add_repo(remote)
+    import_command.reset_mock()
+    fail_git("fetch")
+    with pytest.raises(git_import.GitImportCannotPullError):
         git_import.add_repo(remote, None, "live")
     import_command.assert_not_called()
 
@@ -334,6 +343,17 @@ def test_failed_command_hides_credentials_in_output(tmp_path):
     with pytest.raises(subprocess.CalledProcessError) as error:
         git_import.cmd_log(["sh", "-c", script], tmp_path)
     assert error.value.output == "fatal: https://***@example.com/a.git\n"
+
+
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_git_log_hides_credentials(remote):
+    def run(cmd, cwd):
+        return f"From https://s3cret@example.com/a.git\n{real_cmd_log(cmd, cwd)}"
+
+    with patch.object(git_import, "cmd_log", side_effect=run):
+        git_import.add_repo(remote)
+    git_log = CourseGitLog.objects.get().git_log
+    assert git_log.startswith("From https://***@example.com/a.git\n")
 
 
 @pytest.mark.usefixtures("git_repo_dir")
