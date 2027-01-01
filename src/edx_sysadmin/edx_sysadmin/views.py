@@ -264,9 +264,7 @@ class UsersPanel(SysadminDashboardBaseView):
         form = UserRegistrationForm(request.POST, extra_fields=extra_fields)
         context = self.get_context_data(initial_data=request.POST, **kwargs)
         if form.is_valid():
-            context.update(
-                create_user_account(form.cleaned_data, request.build_absolute_uri)
-            )
+            context.update(create_user_account(form.cleaned_data))
             if context.get("success_message"):
                 success_message = context.get("success_message")
                 context = self.get_context_data()
@@ -303,6 +301,7 @@ class GitImport(SysadminDashboardBaseView):
     def get_course_from_git(self, gitloc, branch):
         """Download and run the checks for importing a course in git"""
 
+        gitloc = gitloc.rstrip("/")
         if not (
             gitloc.endswith(".git") or gitloc.startswith(("http:", "https:", "git:"))
         ):
@@ -320,7 +319,9 @@ class GitImport(SysadminDashboardBaseView):
 
         message = ""
 
-        log.debug("Adding course using git repo %s", gitloc)
+        log.debug(
+            "Adding course using git repo %s", git_import.hide_credentials(gitloc)
+        )
 
         # Grab logging output for debugging imports
         output = StringIO()
@@ -346,12 +347,12 @@ class GitImport(SysadminDashboardBaseView):
             git_import.add_repo(gitloc, None, branch)
         except GitImportError as ex:
             error_msg = str(ex)
+        finally:
+            # Remove handler hijacks
+            for logger in loggers:
+                logger.setLevel(logging.NOTSET)
+                logger.removeHandler(import_log_handler)
         ret = output.getvalue()
-
-        # Remove handler hijacks
-        for logger in loggers:
-            logger.setLevel(logging.NOTSET)
-            logger.removeHandler(import_log_handler)
 
         if error_msg:
             msg_header = error_msg
@@ -417,7 +418,10 @@ class GitLogs(SysadminDashboardBaseView):
         """Show logs of imports that happened as a result of a git import"""
         course_id = kwargs.get("course_id")
         if course_id:
-            course_id = CourseKey.from_string(course_id)
+            try:
+                course_id = CourseKey.from_string(course_id)
+            except InvalidKeyError as err:
+                raise Http404 from err
 
         page_size = 10
         error_msg = ""
@@ -443,7 +447,6 @@ class GitLogs(SysadminDashboardBaseView):
             cilset = CourseGitLog.objects.filter(course_id=course_id).order_by(
                 "-created"
             )
-            log.debug("cilset length=%s", len(cilset))
 
         # Paginate the query set
         paginator = Paginator(cilset, page_size)

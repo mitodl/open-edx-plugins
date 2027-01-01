@@ -37,10 +37,8 @@ class GithubWebhookPermission(permissions.BasePermission):
             :returns boolean: True if HMAC matches else False
             :returns str: Error messages
             """
-            if (
-                not hasattr(settings, "SYSADMIN_GITHUB_WEBHOOK_KEY")
-                or settings.SYSADMIN_GITHUB_WEBHOOK_KEY is None
-            ):
+            # An empty key is refused too, as anyone could sign with it
+            if not getattr(settings, "SYSADMIN_GITHUB_WEBHOOK_KEY", None):
                 return (
                     False,
                     _("SYSADMIN_GITHUB_WEBHOOK_KEY is not configured in settings"),
@@ -54,7 +52,7 @@ class GithubWebhookPermission(permissions.BasePermission):
                     "X-Hub-Signature-256 or sha1 not found in request headers"
                 )
 
-            sha_name, signature = header_signature.split("=")
+            sha_name, _sep, signature = header_signature.partition("=")
             if sha_name not in ["sha256", "sha1"]:
                 return False, _("Signature is not using sha256 or sha1")
 
@@ -73,7 +71,7 @@ class GithubWebhookPermission(permissions.BasePermission):
         is_valid, err_msg = _validate_github_webhook_signature(request)
 
         if not is_valid:
-            logger.exception(f"{self.__class__.__name__}:: {err_msg}")  # noqa: G004
+            logger.error(f"{self.__class__.__name__}:: {err_msg}")  # noqa: G004
             raise GithubWebhookPermissionException(detail=err_msg)
 
         return is_valid

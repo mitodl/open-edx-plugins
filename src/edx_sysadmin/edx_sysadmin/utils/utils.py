@@ -15,11 +15,15 @@ from common.djangoapps.util.password_policy_validators import normalize_password
 from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.http import Http404
 from django.urls import reverse
 from django.utils.translation import gettext as _
 from django_countries import countries
 from git import InvalidGitRepositoryError, NoSuchPathError, Repo
+from openedx.core.djangoapps.user_api.accounts.api import (
+    get_username_validation_error,
+)
 from openedx.core.djangoapps.user_authn.toggles import (
     is_require_third_party_auth_enabled,
 )
@@ -32,6 +36,7 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 
 DEFAULT_GIT_REPO_PREFIX = "refs/heads/"
+REGISTRATION_API_TIMEOUT = 30  # seconds
 
 
 def get_course_by_id(course_key, depth=0):
@@ -109,7 +114,7 @@ def is_registration_api_functional():
     """
     Check if User Registration API "/user_api/v1/account/registration/" is functional
     or not depending upon two environment variables
-    "settings.FEATURES['ALLOW_PUBLIC_ACCOUNT_CREATION']" and
+    "settings.ALLOW_PUBLIC_ACCOUNT_CREATION" and
     "settings.ENABLE_REQUIRE_THIRD_PARTY_AUTH"
 
     Arguments:
@@ -119,15 +124,17 @@ def is_registration_api_functional():
     Boolean - True if User Registration API "/user_api/v1/account/registration/"
     is functional.
     """
+    # Newer platforms read the setting itself and older ones read it from FEATURES
     if (  # noqa: SIM103
-        settings.FEATURES["ALLOW_PUBLIC_ACCOUNT_CREATION"]
+        getattr(settings, "ALLOW_PUBLIC_ACCOUNT_CREATION", True)
+        and settings.FEATURES.get("ALLOW_PUBLIC_ACCOUNT_CREATION", True)
         and not is_require_third_party_auth_enabled()
     ):
         return True
     return False
 
 
-def create_user_account(data, use_reg_api=True):  # noqa: FBT002
+def create_user_account(data):
     """
     Create User Account through "/user_api/v1/account/registration/" API (if available)
     or directly through "User" and "UserProfile" models
@@ -137,20 +144,13 @@ def create_user_account(data, use_reg_api=True):  # noqa: FBT002
         it can have "username", "name", "email", "password" and
         many other registration related fields
 
-    use_reg_api (boolean) - used to specify which account creation
-        flow should be followed.
-
     Returns:
     context (dict) - having context to be passed to templates having information
         about success and failure of account creation.
     """
-    context = {}
-    if is_registration_api_functional() and use_reg_api:
-        context = make_reg_api_request(data=data)
-    else:
-        context = create_user_through_db_models(data)
-
-    return context
+    if is_registration_api_functional():
+        return make_reg_api_request(data=data)
+    return create_user_through_db_models(data)
 
 
 def create_user_through_db_models(data):
@@ -165,26 +165,35 @@ def create_user_through_db_models(data):
         and failure of account creation
     """
     context = {}
+    username, email = data["username"], data["email"]
+    username_error = get_username_validation_error(username)
+    if username_error:
+        context["error_message"] = username_error
+        return context
+    if User.objects.filter(email=email).exists():
+        context["error_message"] = (
+            f"{_('An account already exists with email')}: {email}"
+        )
+        return context
+    if User.objects.filter(username=username).exists():
+        context["error_message"] = (
+            f"{_('An account already exists with username')}: {username}"
+        )
+        return context
+
     try:
-        if not User.objects.filter(email=data["email"]).exists():
-            user = User(username=data["username"], email=data["email"], is_active=True)
-            password = normalize_password(data["password"])
-            user.set_password(password)
+        # Without a savepoint, a failed insert breaks the request's transaction
+        with transaction.atomic():
+            user = User(username=username, email=email, is_active=True)
+            user.set_password(normalize_password(data["password"]))
             user.save()
+            UserProfile(user=user, name=data.get("name")).save()
 
-            profile = UserProfile(user=user)
-            profile.name = data.get("name")
-            profile.save()
-
-            context["success_message"] = (
-                f"{_('A new account has been registered for user')}: {data['username']}"
-            )
-        else:
-            context["error_message"] = (
-                f"{_('An account already exists with email')}: {data['email']}"
-            )
-            return context
-    except Exception as err:  # noqa: BLE001
+        context["success_message"] = (
+            f"{_('A new account has been registered for user')}: {username}"
+        )
+    except Exception as err:
+        logger.exception("Unable to create an account through the DB models")
         context["error_message"] = (
             f"{_('Account could not be created due to following error')}: {err}"
         )
@@ -208,15 +217,31 @@ def make_reg_api_request(data):
     api_endpoint = urllib.parse.urljoin(
         get_lms_root_url(), reverse("user_api_registration")
     )
-    resp = requests.post(api_endpoint, data=data)  # noqa: S113
+    try:
+        # A followed redirect becomes a GET, which returns 200 without registering
+        resp = requests.post(
+            api_endpoint,
+            data=data,
+            timeout=REGISTRATION_API_TIMEOUT,
+            allow_redirects=False,
+        )
+    except requests.RequestException as err:
+        logger.exception("Request to the registration API failed")
+        context["error_message"] = (
+            f"{_('Account could not be created due to following error')}: {err}"
+        )
+        return context
 
     if resp.status_code == 200:  # noqa: PLR2004
         context["success_message"] = (
             f"{_('A new account has been registered through API for user')}: {data.get('username')}"  # noqa: E501
         )
     else:
-        context["error_message"] = (
-            f"{_('Account could not be created due to following error(s)')}: {transform_error_message(resp.content)}"  # noqa: E501
+        context["error_message"] = Text("{}: {}").format(
+            _("Account could not be created due to following error(s)"),
+            transform_error_message(resp.content)
+            if resp.content
+            else f"HTTP {resp.status_code}",
         )
 
     return context
@@ -242,15 +267,23 @@ def transform_error_message(resp_content):
     Returns:
     message (str) - A string of formatted errors
     """
-    content = json.loads(resp_content.decode("utf-8").replace("\n", ""))
+    resp_text = resp_content.decode("utf-8")
+    try:
+        content = json.loads(resp_text.replace("\n", ""))
+    except ValueError:
+        # Some refusals, such as a disabled registration, are plain text
+        return resp_text
     message = ""
     for error_key, error_content in content.items():
         if error_content:
-            error_message = (
-                str(error_content[0].get("user_message"))
-                if isinstance(error_content, list)
-                else error_content
-            )
+            error_message = error_content
+            if isinstance(error_content, list):
+                # Mostly {"user_message": ...}, but username_suggestions has strings
+                error_message = (
+                    str(error_content[0].get("user_message"))
+                    if isinstance(error_content[0], dict)
+                    else ", ".join(error_content)
+                )
             message += Text("{li_start} {error_key}: {error_content} {li_end}").format(
                 li_start=HTML("<li>"),
                 error_key=error_key,

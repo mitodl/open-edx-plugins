@@ -52,8 +52,9 @@ The plugin offers multiple settings for customization that can be set using the 
 
 * **GIT_REPO_DIR:** This path defines where the imported repositories will be placed in storage. Default value is ``/openedx/course_repos``. For Devstack, set this value to ``/edx/var/edxapp/course_repos``.
 * **GIT_IMPORT_STATIC:** This is a boolean that tells the plugin to either load the static content from the course repo or not. Default value is ``True``
-* **SYSADMIN_GITHUB_WEBHOOK_KEY:** This value is used to save either of ``sha256 or sha1`` hashes. (This key is only used for Github Webhooks). Default value is ``None``.
+* **SYSADMIN_GITHUB_WEBHOOK_KEY:** The secret configured in the Github webhook, used to check its ``sha256`` or ``sha1`` signature. Webhook requests are refused while it is ``None`` or empty. Default value is ``None``.
 * **SYSADMIN_DEFAULT_BRANCH:** This value is used to specify environment specific branch name to be used for course reload/import through Github Webhooks. (This key is only used for Github Webhooks). Default value is ``None``
+* **SYSADMIN_MAX_GIT_LOGS_THRESHOLD:** The number of import logs to keep per course. Older ones are removed after each import. All logs are kept if it is not set.
 
 Features
 --------
@@ -63,9 +64,10 @@ edx-sysadmin provides different features such as:
 * Register Users:
     * You can ``register new user accounts`` with an easy to use form via ``Users`` tab.
 * Delete Courses:
-    * You can ``delete any course by using a course ID or directory`` via ``Courses`` tab.
+    * You can ``delete any course by using a course ID`` via ``Courses`` tab.
 * Git Import:
     * You can ``import any course maintained through a git repository`` via ``Git Import`` tab.
+    * Repositories with the same name need different directories, see ``git_add_course --directory_path``. Webhooks find a course by its directory, which must have the repository's name. They import a new copy if there is none.
 * Git Logs
     * You can ``check the logs for all imported courses`` through git via ``Git Logs`` tab.
 * Git Reload (Not directly visible)

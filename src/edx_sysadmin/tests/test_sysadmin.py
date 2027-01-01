@@ -25,6 +25,7 @@ from xmodule.modulestore.tests.django_utils import (
     TEST_DATA_SPLIT_MODULESTORE,
     SharedModuleStoreTestCase,
 )
+from xmodule.modulestore.tests.factories import CourseFactory
 
 
 class SysadminBaseTestCase(SharedModuleStoreTestCase):  # pragma: allowlist secret
@@ -370,3 +371,54 @@ class TestSysAdminMongoCourseImport(SysadminBaseTestCase):
         self.assertContains(response, "======&gt; IMPORTING course")
 
         self._rm_edx4edx()
+
+
+class TestCoursesPanel(SysadminBaseTestCase):
+    """
+    Check the course list and the ways deleting a course can fail
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.course = CourseFactory.create(
+            org="MITx", course="Demo", run="2026", display_name="Demo <b>Course</b>"
+        )
+        self.user.is_staff = True
+        self.user.save()
+        self.client.login(
+            username=self.user.username,
+            password="foo",  # noqa: S106  # pragma: allowlist secret
+        )
+        self.url = reverse("sysadmin:courses")
+
+    def test_course_list(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, "course-v1:MITx+Demo+2026")
+        self.assertContains(response, "Demo &lt;b&gt;Course&lt;/b&gt;")
+        self.assertContains(response, reverse("sysadmin:api:git-course-details"))
+
+    def test_delete_course(self):
+        response = self.client.post(
+            self.url, {"action": "del_course", "course_id": f" {self.course.id} "}
+        )
+        self.assertContains(response, "Deleted Demo &lt;b&gt;Course&lt;/b&gt;")
+        assert modulestore().get_course(self.course.id) is None
+
+    def test_course_not_deleted(self):
+        for data, message in (
+            (
+                {"action": "del_course", "course_id": "<i>bad</i>"},
+                "Error - invalid course ID: &lt;i&gt;bad&lt;/i&gt;",
+            ),
+            (
+                {"action": "del_course", "course_id": "course-v1:MITx+None+2026"},
+                "Error - cannot get course with ID course-v1:MITx+None+2026",
+            ),
+            (
+                {"action": "other", "course_id": str(self.course.id)},
+                "Information about all courses",
+            ),
+        ):
+            with self.subTest(data=data):
+                self.assertContains(self.client.post(self.url, data), message)
+                assert modulestore().get_course(self.course.id) is not None

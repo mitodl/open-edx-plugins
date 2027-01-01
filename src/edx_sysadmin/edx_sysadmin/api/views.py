@@ -69,7 +69,9 @@ class GitReloadAPIView(APIView):
                     # it's local copy. We will do the course import instead of reload
 
                     add_repo.delay(
-                        repo=repo_ssh_url, branch=settings.SYSADMIN_DEFAULT_BRANCH
+                        repo=repo_ssh_url,
+                        branch=settings.SYSADMIN_DEFAULT_BRANCH,
+                        any_origin=True,
                     )
                     msg = _(
                         "No local course copy found. Triggered course import from branch: {} of repo: {}"  # noqa: E501
@@ -84,24 +86,25 @@ class GitReloadAPIView(APIView):
                         err_msg = _(
                             "Couldn't determine the active branch for the local repository"  # noqa: E501
                         )
-                    elif active_branch != pushed_branch:
-                        add_repo.delay(
-                            repo=repo_ssh_url, branch=settings.SYSADMIN_DEFAULT_BRANCH
-                        )
-                        msg = _(
-                            "Active branch for the local copy of the course is different than the pushed branch."  # noqa: E501
-                            "Triggered reloading after checkout from branch: {} to branch: {} of repo: {}"  # noqa: E501
-                        ).format(
-                            active_branch, settings.SYSADMIN_DEFAULT_BRANCH, repo_name
-                        )
-                        return self.get_reload_response(
-                            msg=msg, status_code=status.HTTP_200_OK
-                        )
                     else:
-                        add_repo.delay(repo_ssh_url)
-                        msg = _("Triggered reloading branch: {} of repo: {}").format(
-                            active_branch, repo_name
+                        add_repo.delay(
+                            repo=repo_ssh_url,
+                            branch=settings.SYSADMIN_DEFAULT_BRANCH,
+                            any_origin=True,
                         )
+                        if active_branch != pushed_branch:
+                            msg = _(
+                                "Active branch for the local copy of the course is different than the pushed branch."  # noqa: E501
+                                "Triggered reloading after checkout from branch: {} to branch: {} of repo: {}"  # noqa: E501
+                            ).format(
+                                active_branch,
+                                settings.SYSADMIN_DEFAULT_BRANCH,
+                                repo_name,
+                            )
+                        else:
+                            msg = _(
+                                "Triggered reloading branch: {} of repo: {}"
+                            ).format(active_branch, repo_name)
                         return self.get_reload_response(
                             msg=msg, status_code=status.HTTP_200_OK
                         )
@@ -139,7 +142,9 @@ class GitCourseDetailsAPIView(APIView):
         """
         try:
             course_dir = request.GET.get("courseDir")
-            if course_dir:
+            if course_dir and ("/" in course_dir or course_dir in (".", "..")):
+                err_msg = "Invalid course directory name"
+            elif course_dir:
                 return Response(
                     self.git_info_for_course(course_dir),
                     status=status.HTTP_200_OK,
@@ -167,22 +172,18 @@ class GitCourseDetailsAPIView(APIView):
             git_repo_dir = getattr(settings, "GIT_REPO_DIR", DEFAULT_GIT_REPO_DIR)
             git_dir = get_path(git_repo_dir) / course_dir
             if not git_dir.exists():
-                return ["", "", ""]
+                return {"commit": "", "author": "", "date": ""}
 
         cmd = [
             "git",
             "log",
             "-1",
-            '--format=format:{ "commit": "%H", "author": "%an %ae", "date": "%ad"}',
+            "--format=format:%H%x00%an %ae%x00%ad",
         ]
         try:
-            output_json = json.loads(
-                subprocess.check_output(cmd, cwd=git_dir).decode("utf-8")  # noqa: S603
-            )
+            output = subprocess.check_output(cmd, cwd=git_dir).decode("utf-8")  # noqa: S603
         except OSError as error:
             logger.warning("Error fetching git data: %s - %s", course_dir, error)
             raise
-        except (ValueError, subprocess.CalledProcessError):
-            raise
 
-        return output_json
+        return dict(zip(("commit", "author", "date"), output.split("\0"), strict=True))
