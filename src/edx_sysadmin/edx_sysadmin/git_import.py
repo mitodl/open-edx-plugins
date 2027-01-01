@@ -153,14 +153,7 @@ class GitImportCannotBranchError(GitImportError):
 
 def hide_credentials(text):
     """Mask the user and password of the URLs in `text`"""
-
-    def mask(match):
-        scheme, _separator, rest = match.group().partition("://")
-        if "@" not in rest:
-            return match.group()
-        return f"{scheme}://***@{rest.rpartition('@')[2]}"
-
-    return re.sub(r"\S+", mask, text)
+    return re.sub(r"://\S*@", "://***@", text)
 
 
 def cmd_log(cmd, cwd):
@@ -234,54 +227,20 @@ def switch_branch(branch, rdir):
         raise GitImportCannotBranchError  # noqa: B904
     if branch not in output:
         raise GitImportRemoteBranchMissingError
-    # Check it the remote branch has already been made locally
+    # Create the branch, or move the local one, to match the remote
     cmd = [
         "git",
-        "branch",
-        "-a",
+        "checkout",
+        "--force",
+        "--track",
+        "-B",
+        branch,
+        f"origin/{branch}",
     ]
-    try:
-        output = cmd_log(cmd, rdir)
-    except subprocess.CalledProcessError as ex:
-        log.exception("Getting a list of local branches failed: %r", ex.output)
-        raise GitImportCannotBranchError  # noqa: B904
-    branches = []
-    for line in output.split("\n"):
-        branches.append(line.replace("*", "").strip())  # noqa: PERF401
-
-    if branch not in branches:
-        # Checkout with -b since it is remote only
-        cmd = [
-            "git",
-            "checkout",
-            "--force",
-            "--track",
-            "-b",
-            branch,
-            f"origin/{branch}",
-        ]
-    else:
-        # Without this, the reset below would move whatever branch is checked out
-        cmd = ["git", "checkout", "--force", branch]
     try:
         cmd_log(cmd, rdir)
     except subprocess.CalledProcessError as ex:
         log.exception("Unable to checkout branch: %r", ex.output)
-        raise GitImportCannotBranchError  # noqa: B904
-    # Go ahead and reset hard to the newest version of the branch now that we know
-    # it is local.
-    try:
-        cmd_log(
-            [
-                "git",
-                "reset",
-                "--hard",
-                f"origin/{branch}",
-            ],
-            rdir,
-        )
-    except subprocess.CalledProcessError as ex:
-        log.exception("Unable to reset to branch: %r", ex.output)
         raise GitImportCannotBranchError  # noqa: B904
 
 
@@ -362,7 +321,7 @@ def add_repo(  # noqa: PLR0912, PLR0915, C901
                 hide_credentials(origin),
                 hide_credentials(repo),
             )
-        # A pull fails if the checked out branch was deleted or force-pushed.
+        # A pull can fail or keep old commits if the branch was deleted or force-pushed.
         # With a branch given, switch_branch resets to the remote instead.
         cmd = ["git", "fetch", "--prune"] if branch else ["git", "pull"]
         cwd = rdirp

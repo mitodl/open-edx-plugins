@@ -70,9 +70,9 @@ def test_webhook_malformed_signature(client):
 
 @pytest.mark.parametrize("key", ["", None])
 def test_webhook_rejected_without_key(client, settings, key):
-    """An empty key must not let anyone sign requests with an empty key"""
+    """Anyone could sign with an empty key, or with "None" if that was the key"""
     settings.SYSADMIN_GITHUB_WEBHOOK_KEY = key
-    signature = hmac.new(b"", b"{}", hashlib.sha256).hexdigest()
+    signature = hmac.new(str(key).encode(), b"{}", hashlib.sha256).hexdigest()
     response = post_webhook(client, {}, signature=f"sha256={signature}")
     assert response.status_code == status.HTTP_403_FORBIDDEN
 

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from django.core.management.base import CommandError
+from django.db import connection
 from django.urls import reverse
 from edx_django_utils.cache import RequestCache
 from edx_sysadmin.models import CourseGitLog
@@ -84,6 +85,18 @@ def test_add_repo_imports_and_logs(git_repo_dir, remote, import_command):
 
 
 @pytest.mark.usefixtures("git_repo_dir", "import_command")
+def test_add_repo_signals_after_the_import_transaction(remote):
+    """Receivers start tasks that read the course, so it has to be saved by then"""
+    depth = len(connection.savepoint_ids)
+    depths = []
+    git_import.SignalHandler.course_published.send.side_effect = lambda **_: (
+        depths.append(len(connection.savepoint_ids))
+    )
+    git_import.add_repo(remote)
+    assert depths == [depth]
+
+
+@pytest.mark.usefixtures("git_repo_dir", "import_command")
 def test_add_repo_removes_old_logs(settings, remote):
     settings.SYSADMIN_MAX_GIT_LOGS_THRESHOLD = 1
     git_import.add_repo(remote)
@@ -127,9 +140,7 @@ def test_add_repo_import_fails(remote, import_command, error, expected):
         (("clone",), git_import.GitImportCannotPullError),
         (("fetch",), git_import.GitImportCannotBranchError),
         (("ls-remote",), git_import.GitImportCannotBranchError),
-        (("branch",), git_import.GitImportCannotBranchError),
         (("checkout",), git_import.GitImportCannotBranchError),
-        (("reset",), git_import.GitImportCannotBranchError),
         (("log",), git_import.GitImportBadRepoError),
         (("symbolic-ref",), git_import.GitImportBadRepoError),
     ],
@@ -271,6 +282,17 @@ def test_webhook_reload_keeps_origin(git_repo_dir, remote, caplog):
     )
 
 
+def test_webhook_reload_hides_credentials_of_origin(git_repo_dir, make_repo, caplog):
+    make_repo(git_repo_dir / "course_repo").create_remote(
+        "origin", "http://s3cret@127.0.0.1:1/org/course_repo.git"
+    )
+    with pytest.raises(git_import.GitImportCannotPullError):
+        git_import.add_repo(
+            "https://example.com/other/course_repo.git", any_origin=True
+        )
+    assert "a clone of http://***@127.0.0.1:1/org/course_repo.git" in caplog.text
+
+
 @pytest.mark.usefixtures("git_repo_dir", "import_command")
 def test_webhook_reload_of_same_repo_does_not_warn(remote, caplog):
     git_import.add_repo(remote)
@@ -304,6 +326,14 @@ def test_hide_credentials(password):
     text = f"git clone -- https://user:{password}@example.com/org/course.git course"
     expected = "git clone -- https://***@example.com/org/course.git course"
     assert git_import.hide_credentials(text) == expected
+
+
+def test_failed_command_hides_credentials_in_output(tmp_path):
+    """Not every git version hides them itself"""
+    script = "echo fatal: https://s3cret@example.com/a.git; exit 1"
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        git_import.cmd_log(["sh", "-c", script], tmp_path)
+    assert error.value.output == "fatal: https://***@example.com/a.git\n"
 
 
 @pytest.mark.usefixtures("git_repo_dir")

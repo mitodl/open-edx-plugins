@@ -205,7 +205,9 @@ def test_create_user_through_api(staff_client, settings, api_url):
         "A new account has been registered through API for user: new_learner"
         in response.content.decode()
     )
-    sent = parse_qs(responses.calls[0].request.body)
+    request = responses.calls[0].request
+    assert request.req_kwargs["timeout"]
+    sent = parse_qs(request.body)
     assert sent == {
         key: [value]
         for key, value in {
@@ -256,16 +258,23 @@ def test_create_user_through_api_redirect_is_an_error(staff_client, api_url):
 
 
 @pytest.mark.parametrize(
-    "api_response",
+    ("api_response", "expected"),
     [
-        {"status": 403, "body": "Account creation not allowed."},
-        {"body": requests.ConnectionError("refused")},
-        {"body": requests.Timeout("timed out")},
+        (
+            {"status": 403, "body": "<b>Not allowed</b>"},
+            "&lt;b&gt;Not allowed&lt;/b&gt;",
+        ),
+        ({"body": requests.ConnectionError("refused")}, "refused"),
+        ({"body": requests.Timeout("timed out")}, "timed out"),
     ],
 )
 @responses.activate
-def test_create_user_through_api_unusable_response(staff_client, api_url, api_response):
+def test_create_user_through_api_unusable_response(
+    staff_client, api_url, api_response, expected
+):
     responses.post(api_url, **api_response)
     response = staff_client.post(URL, FORM_DATA)
     assert response.status_code == status.HTTP_200_OK
-    assert "Account could not be created" in response.content.decode()
+    content = response.content.decode()
+    assert "Account could not be created" in content
+    assert expected in content
