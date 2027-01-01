@@ -153,7 +153,14 @@ class GitImportCannotBranchError(GitImportError):
 
 def hide_credentials(text):
     """Mask the user and password of the URLs in `text`"""
-    return re.sub(r"://\S*@", "://***@", text)
+
+    def mask(match):
+        scheme, _separator, rest = match.group().partition("://")
+        if "@" not in rest:
+            return match.group()
+        return f"{scheme}://***@{rest.rpartition('@')[2]}"
+
+    return re.sub(r"\S+", mask, text)
 
 
 def cmd_log(cmd, cwd):
